@@ -303,3 +303,25 @@ test('resolved bare paths become path nodes and everything else stays as written
   // A resolver answer that overruns the candidate is ignored.
   assert.deepEqual(parseMarkdown('at ~/x/y', { resolvePath: () => 99 }), [paragraph(text('at ~/x/y'))])
 })
+
+test('angle-bracketed link targets keep spaces, Hebrew and parentheses', () => {
+  const href = "~/Library/CloudStorage/GoogleDrive-x/Shared drives/data (F:)/שיווק/סרטוני ניסיון (להאזנה)"
+  const [block] = parseMarkdown(`ראה [התיקייה](<${href}>) עכשיו`)
+  const link = block.content.find((node) => node.type === 'link')
+  assert.equal(link?.href, href)
+  assert.deepEqual(classifyLinkTarget(link.href), { kind: 'file', path: href })
+  const [bare] = parseMarkdown('[docs](https://example.com/a) and (x)')
+  assert.equal(bare.content.find((node) => node.type === 'link')?.href, 'https://example.com/a')
+})
+
+test('a backticked path with spaces becomes a path once the disk confirms it', () => {
+  const path = '~/Downloads/שפרינצק 11-13 - פנטהאוז/v20 - שיבוט/סרטוני ניסיון/'
+  const asked = []
+  const resolvePath = (candidate) => { asked.push(candidate); return candidate === path ? path.length : 0 }
+  const [block] = parseMarkdown(`- **מקומית:** \`${path}\`, כולל README`, { resolvePath })
+  const node = block.items[0].content.find((item) => item.type === 'path' || item.type === 'code')
+  assert.deepEqual(node, { type: 'path', path })
+  assert.ok(asked.includes(path))
+  const [other] = parseMarkdown('run `/usr/bin/env node script.mjs` first', { resolvePath: () => 0 })
+  assert.equal(other.content.find((item) => item.type === 'code')?.text, '/usr/bin/env node script.mjs')
+})

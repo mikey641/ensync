@@ -6,8 +6,11 @@ const HEADING_RE = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/
 const RULE_RE = /^ {0,3}([*_-])( *\1){2,} *$/
 const QUOTE_RE = /^ {0,3}> ?(.*)$/
 const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
-const LINK_RE = /^\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+"[^"]*")?\s*\)/
-const IMAGE_RE = /^!\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+"[^"]*")?\s*\)/
+// A destination is either <angle-bracketed>, which may hold spaces and
+// parentheses (CommonMark), so a path like `~/Downloads/שפרינצק 11-13/(draft)`
+// stays one link, or bare, which ends at the first space or `)`.
+const LINK_RE = /^\[([^\]\n]*)\]\(\s*(?:<([^<>\n]*)>|([^\s)<>]*))(?:\s+"[^"]*")?\s*\)/
+const IMAGE_RE = /^!\[([^\]\n]*)\]\(\s*(?:<([^<>\n]*)>|([^\s)<>]*))(?:\s+"[^"]*")?\s*\)/
 const AUTOLINK_RE = /^https?:\/\/[^\s<>`]+/i
 const BARE_PATH_MAX = 400
 const BARE_ROOT_PATH_RE = /^\/[^\s/]+\/[^\s/]/
@@ -32,6 +35,23 @@ function isWordChar(char) {
   return char !== undefined && /[\p{L}\p{N}_]/u.test(char)
 }
 
+/**
+ * Agents usually wrap paths in backticks. A path without spaces becomes a file
+ * chip in the renderer, but one with spaces (`~/Downloads/שפרינצק 11-13/…`)
+ * looks like a command, so only the disk can say whether it is a path: when
+ * the whole span exists, it becomes a path node like a bare path would.
+ */
+function codeOrPathNode(content) {
+  const text = content.trim()
+  if (activePathResolver && /\s/.test(text) && (text.startsWith('~/') || text.startsWith('/'))) {
+    const length = activePathResolver(text)
+    if (Number.isInteger(length) && length > 0 && length >= text.replace(/\/+$/, '').length) {
+      return { type: 'path', path: text.slice(0, length) }
+    }
+  }
+  return { type: 'code', text: content }
+}
+
 function findCodeSpan(text, index) {
   let length = 1
   while (text[index + length] === '`') length += 1
@@ -47,7 +67,7 @@ function findCodeSpan(text, index) {
       if (content.length >= 2 && content.startsWith(' ') && content.endsWith(' ') && content.trim()) {
         content = content.slice(1, -1)
       }
-      return { node: { type: 'code', text: content }, next: runEnd }
+      return { node: codeOrPathNode(content), next: runEnd }
     }
     search = runEnd
   }
@@ -153,7 +173,7 @@ function parseInlineInternal(text, depth) {
       if (char === '!' && text[index + 1] === '[') {
         const match = IMAGE_RE.exec(text.slice(index))
         if (match) {
-          nodes.push({ type: 'image', src: match[2], alt: match[1] })
+          nodes.push({ type: 'image', src: match[2] ?? match[3], alt: match[1] })
           index += match[0].length
           continue
         }
@@ -162,7 +182,7 @@ function parseInlineInternal(text, depth) {
       if (char === '[') {
         const match = LINK_RE.exec(text.slice(index))
         if (match) {
-          nodes.push({ type: 'link', href: match[2], content: parseInlineInternal(match[1], depth + 1) })
+          nodes.push({ type: 'link', href: match[2] ?? match[3], content: parseInlineInternal(match[1], depth + 1) })
           index += match[0].length
           continue
         }
