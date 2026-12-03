@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -46,6 +47,24 @@ test('agent-worktree executable resolves from the source dependency bin', async 
     platform: 'darwin',
     arch: 'arm64',
   }), source)
+})
+
+test('Windows source runs use the vendored patched executable, never the published win32 package', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ensync-wt-windows-'))
+  await executable(join(root, 'node_modules', '@nekocode', 'agent-worktree-win32-x64', 'bin', 'wt.exe'))
+
+  await assert.rejects(
+    resolveAgentWorktreeExecutable({ env: {}, sourceRoot: root, platform: 'win32', arch: 'x64' }),
+    /executable is unavailable/i,
+  )
+
+  const vendored = await executable(join(root, 'vendor', 'agent-worktree', 'win32-x64', 'wt.exe'))
+  assert.equal(await resolveAgentWorktreeExecutable({
+    env: {},
+    sourceRoot: root,
+    platform: 'win32',
+    arch: 'x64',
+  }), vendored)
 })
 
 test('agent-worktree executable resolution rejects a missing runtime', async () => {
@@ -462,6 +481,26 @@ test('native staging copies only the matching pinned platform executable', async
       arch: 'arm64',
     }),
     /unsupported platform/i,
+  )
+})
+
+test('Windows staging ships the vendored executable only when its SHA-256 matches', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ensync-wt-stage-windows-'))
+  const vendored = join(root, 'vendor', 'agent-worktree', 'win32-x64', 'wt.exe')
+  await mkdir(join(vendored, '..'), { recursive: true })
+  await writeFile(vendored, 'patched binary')
+  const digest = createHash('sha256').update('patched binary').digest('hex')
+  await writeFile(`${vendored}.sha256`, `${digest}  wt.exe\n`)
+  const toolsDirectory = join(root, 'desktop', 'build', 'tools')
+
+  const staged = await stageAgentWorktree({ repoRoot: root, toolsDirectory, platform: 'win32', arch: 'x64' })
+  assert.equal(staged, join(toolsDirectory, 'wt.exe'))
+  assert.equal(await readFile(staged, 'utf8'), 'patched binary')
+
+  await writeFile(vendored, 'tampered binary')
+  await assert.rejects(
+    stageAgentWorktree({ repoRoot: root, toolsDirectory, platform: 'win32', arch: 'x64' }),
+    /does not match its recorded SHA-256/,
   )
 })
 

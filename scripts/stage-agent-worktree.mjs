@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -13,6 +14,26 @@ const PLATFORM_PACKAGES = Object.freeze({
   'linux-x64': '@nekocode/agent-worktree-linux-x64',
   'win32-x64': '@nekocode/agent-worktree-win32-x64',
 })
+
+// The published 0.13.6 wt.exe canonicalizes its storage folder to a Windows
+// verbatim path (\\?\C:\...), which Git for Windows cannot create folders
+// under, so every `wt new` fails. Until upstream ships the fix
+// (nekocode/agent-worktree#11), Windows uses a 0.13.6 build with that one patch.
+// Provenance and rebuild steps: vendor/agent-worktree/README.md.
+export const VENDORED_WINDOWS_EXECUTABLE = Object.freeze(['vendor', 'agent-worktree', 'win32-x64', 'wt.exe'])
+
+export async function verifiedVendoredWindowsExecutable(repoRoot, readImpl = readFile) {
+  const executable = join(repoRoot, ...VENDORED_WINDOWS_EXECUTABLE)
+  const expected = (await readImpl(`${executable}.sha256`, 'utf8')).trim().split(/\s+/)[0]?.toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(expected ?? '')) {
+    throw new Error(`${executable}.sha256 does not hold a SHA-256 digest.`)
+  }
+  const actual = createHash('sha256').update(await readImpl(executable)).digest('hex')
+  if (actual !== expected) {
+    throw new Error(`The vendored Windows agent-worktree does not match its recorded SHA-256 (${actual}).`)
+  }
+  return executable
+}
 
 function requiredAbsolutePath(value, label) {
   if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
@@ -135,6 +156,8 @@ export async function stageAgentWorktree(options = {}) {
         x64: join(packages.x64.packageRoot, 'bin', 'wt'),
         destination: staging,
       })
+    } else if (platform === 'win32' && arch === 'x64') {
+      await copyFile(await verifiedVendoredWindowsExecutable(repoRoot), staging)
     } else {
       const resolved = await verifiedPackage(repoRoot, packageName)
       await copyFile(join(resolved.packageRoot, 'bin', executableName), staging)

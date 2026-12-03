@@ -281,8 +281,14 @@ export async function resolveAgentWorktreeExecutable(options = {}) {
   const sourceRoot = resolve(options.sourceRoot ?? dirname(dirname(fileURLToPath(import.meta.url))))
   const executableName = platform === 'win32' ? 'wt.exe' : 'wt'
   const candidates = [join(sourceRoot, 'tools', executableName)]
+  // Source runs on Windows use the patched build kept in the repository: the
+  // published win32 binary hands Git \\?\ paths and every chat fails to start
+  // (scripts/stage-agent-worktree.mjs, VENDORED_WINDOWS_EXECUTABLE).
+  if (platform === 'win32' && arch === 'x64') {
+    candidates.push(join(sourceRoot, 'vendor', 'agent-worktree', 'win32-x64', executableName))
+  }
   const platformPackage = PLATFORM_PACKAGES[`${platform}-${arch}`]
-  if (platformPackage) {
+  if (platformPackage && !(platform === 'win32' && arch === 'x64')) {
     candidates.push(join(sourceRoot, 'node_modules', ...platformPackage.split('/'), 'bin', executableName))
   }
   if (platform !== 'win32') candidates.push(join(sourceRoot, 'node_modules', '.bin', 'wt'))
