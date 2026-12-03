@@ -41,8 +41,8 @@ Link and file-opening rules:
   that exists on disk — cut at word ends, tolerating trailing sentence punctuation and a
   `:line[:column]` suffix. `MessageContent` parses once to collect candidates and again
   with the answers; anything that names nothing on disk stays plain text. Relative paths
-  and cloud-drive paths are not resolved, and collapsible long messages and browser mode
-  keep bare paths as text.
+  and cloud-drive paths are not resolved. Long messages resolve them too once expanded;
+  their collapsed preview and browser mode keep bare paths as text.
 - Images with `http(s)` sources render inline (lazy-loaded, size-capped); local-path
   images render as an openable file chip — the OS viewer is the display surface.
 
