@@ -7,6 +7,10 @@ on:
         description: Semantic product version, such as 0.1.0-beta.1
         required: true
         default: 0.1.0-beta.1
+      run_host_tests:
+        description: Run the host test suite first (it runs on every push in Desktop CI too)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -43,6 +47,7 @@ jobs:
           }
           npm --prefix desktop version --no-git-tag-version --allow-same-version $env:ENSYNC_PRODUCT_VERSION
       - name: Run host tests
+        if: ${{ inputs.run_host_tests }}
         # 129 host test files in parallel exhaust the Windows runner's memory
         # and page file; bound concurrency so the suite completes.
         timeout-minutes: 25
