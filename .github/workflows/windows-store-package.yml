@@ -38,6 +38,14 @@ jobs:
             package-lock.json
             desktop/package-lock.json
       - run: npm ci
+        shell: cmd
+      # agent-worktree's postinstall runs `wt setup`, which adds a hook to the
+      # PowerShell 7 profile. On Windows that hook resolves `wt` to Windows
+      # Terminal, which opens a new PowerShell that runs the hook again, until
+      # the runner is out of memory. Remove it before any pwsh step starts.
+      - name: Remove the agent-worktree PowerShell profile hook
+        shell: cmd
+        run: if exist "%USERPROFILE%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1" del /f /q "%USERPROFILE%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1"
       - run: npm --prefix desktop ci
       - name: Validate and apply the product version
         shell: pwsh
