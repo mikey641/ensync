@@ -495,6 +495,8 @@ export type ChatExecutionEvent =
       provider: ChatProviderId
       text: string
       redacted: boolean
+      /** The turn already answered; the run stays open only for a background task. */
+      held?: boolean
       at: string
       sequence?: number
     }

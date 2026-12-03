@@ -1615,6 +1615,8 @@ export class ChatRunService {
           onHeldResult: (text) => emitAdvisory(options.onEvent, redactedRunEvent({
             type: 'note',
             provider: 'claude',
+            // Marks the turn's answer while only background work keeps the run open.
+            held: true,
             text: text.slice(0, TERMINAL_EVENT_TEXT_LIMIT),
             at: new Date().toISOString(),
           })),

@@ -302,6 +302,7 @@ import {
   workspaceProjectHistoryScore,
 } from './lib/nativeWorkspaceRouting.mjs'
 import { recoverRecentProjectHistory } from './lib/recentProjectHistory.mjs'
+import { awaitingBackgroundTask } from './lib/liveProviderNotes.mjs'
 import { recoverArchivedProjectHistory } from './lib/archivedProjectHistory.mjs'
 import {
   recoverFocusedProjectHistory,
@@ -5191,6 +5192,7 @@ function ConversationPane({
   const providerNotes = executionEvents
     .filter((event): event is Extract<ChatExecutionEvent, { type: 'note' }> => event.type === 'note')
     .slice(-6)
+  const awaitingBackground = sending && awaitingBackgroundTask(executionEvents)
   // A turn sent from the phone runs in Ensync Host, not in this window; its
   // progress and queue arrive through the synchronized document.
   const remoteLiveTurn = !sending ? activeLiveTurn(chat) : null
@@ -5459,7 +5461,10 @@ function ConversationPane({
             <em aria-hidden="true">{hostElapsedLabel ?? '• Working'}</em>
             <span className="copy-announcement">{hostLiveProvider.name} is working in this chat from your phone.</span>
           </div>}
-          {sending && <div className="working-line">
+          {sending && awaitingBackground && <div className="working-line working-line--background" role="status">
+            <em>Answered · waiting for a background check to finish</em>
+          </div>}
+          {sending && !awaitingBackground && <div className="working-line">
             <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
             <em aria-hidden="true">{elapsedWorkingLabel ?? '• Working'}</em>
             <span className="copy-announcement">{provider.name} is working in this chat.</span>

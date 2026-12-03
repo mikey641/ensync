@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   TRANSCRIPT_PROVIDER_NOTE_LIMIT,
   transcriptProviderNotes,
+  awaitingBackgroundTask,
 } from '../src/lib/liveProviderNotes.mjs'
 
 const note = (sequence, text) => ({ type: 'note', at: `t${sequence}`, sequence, provider: 'codex', text })
@@ -43,4 +44,21 @@ test('deriving transcript notes never mutates the execution events used by the C
 test('missing or malformed event collections yield an empty transcript list', () => {
   assert.deepEqual(transcriptProviderNotes(undefined, true), [])
   assert.deepEqual(transcriptProviderNotes(null, false), [])
+})
+
+test('a held answer counts as waiting until the provider starts another turn', () => {
+  const held = { type: 'note', provider: 'claude', text: 'Queued the messages.', held: true, at: 't1' }
+  assert.equal(awaitingBackgroundTask([]), false)
+  assert.equal(awaitingBackgroundTask([{ type: 'note', provider: 'claude', text: 'Checking', at: 't0' }]), false)
+  assert.equal(awaitingBackgroundTask([held]), true)
+  assert.equal(awaitingBackgroundTask([held,
+    { type: 'output', stream: 'stdout', text: '{"type":"result","subtype":"success"}', at: 't2' },
+    { type: 'output', stream: 'stdout', text: '{"type":"system","subtype":"background_tasks_changed","tasks":[]}', at: 't3' },
+  ]), true)
+  assert.equal(awaitingBackgroundTask([held,
+    { type: 'output', stream: 'stdout', text: '{"type":"system","subtype":"init","cwd":"/x"}', at: 't4' },
+  ]), false)
+  assert.equal(awaitingBackgroundTask([held,
+    { type: 'output', stream: 'stdout', text: '{"type":"assistant","message":{}}', at: 't4' },
+  ]), false)
 })
