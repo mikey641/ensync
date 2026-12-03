@@ -145,6 +145,7 @@
       "sign": true
     },
     "win": {
+      "icon": "build/icon.ico",
       "artifactName": "${productName}-${version}-windows-${arch}.${ext}",
       "requestedExecutionLevel": "asInvoker",
       "target": [
@@ -182,6 +183,7 @@
         "internetClient",
         "privateNetworkClientServer"
       ],
+      "backgroundColor": "#202123",
       "minVersion": "10.0.17763.0",
       "showNameOnTiles": true
     }

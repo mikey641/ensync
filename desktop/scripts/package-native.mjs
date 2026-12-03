@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveWindowsSigning } from './release-prerequisites.mjs'
 import { resolveWindowsStorePackageConfig } from './windows-store.mjs'
+import { verifyWindowsStoreAssets } from './windows-store-assets.mjs'
 import { writeBuildInfo } from './write-build-info.mjs'
 import { stageAgentWorktree } from '../../scripts/stage-agent-worktree.mjs'
 
@@ -39,6 +40,9 @@ const windowsStore = platform === 'windows-store'
   : null
 if (windowsStore && (certificate || password)) {
   throw new Error('Windows Store packages must use Microsoft Store certification, not CSC_LINK signing inputs.')
+}
+if (windowsStore) {
+  await verifyWindowsStoreAssets(join(desktopRoot, packageJson.build.directories.buildResources, 'appx'))
 }
 
 const env = { ...process.env }
