@@ -43,8 +43,10 @@ jobs:
           }
           npm --prefix desktop version --no-git-tag-version --allow-same-version $env:ENSYNC_PRODUCT_VERSION
       - name: Run host tests
-        timeout-minutes: 15
-        run: node --test --test-timeout=120000 "host/*.test.mjs"
+        # 129 host test files in parallel exhaust the Windows runner's memory
+        # and page file; bound concurrency so the suite completes.
+        timeout-minutes: 25
+        run: node --test --test-concurrency=2 --test-timeout=120000 "host/*.test.mjs"
       - name: Build the guarded Partner Center upload package
         run: npm --prefix desktop run package:win-store
       - uses: actions/upload-artifact@v4
