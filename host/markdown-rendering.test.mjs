@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import {
+  barePathCandidate,
   classifyLinkTarget,
   filePathFromText,
   parseInline,
@@ -256,4 +257,49 @@ test('native shell exposes a validated open-path bridge', async () => {
   assert.match(main, /shell\.openPath/)
   assert.match(main, /existsSync/)
   assert.match(viteEnv, /openPath\?: \(request: \{ path: string; projectPath\?: string \| null \}\) => Promise<\{ ok: boolean; error\?: string \}>/)
+  assert.match(preload, /resolvePaths: \(request\) => ipcRenderer\.invoke\(WORKSPACE_RESOLVE_PATHS_CHANNEL, request\)/)
+  assert.match(preload, /'ensync:workspace:resolve-paths'/)
+  assert.match(main, /ipcMain\.handle\(WORKSPACE_RESOLVE_PATHS_CHANNEL, createResolvePathsHandler\(/)
+  assert.match(viteEnv, /resolvePaths\?: \(request: \{ candidates: string\[\] \}\) => Promise<\{ lengths: number\[\] \}>/)
+})
+
+test('bare path candidates start at ~/ or a rooted two-segment path and run to the line end', () => {
+  const at = (value, needle) => barePathCandidate(value, value.indexOf(needle))
+
+  assert.equal(at('מקומית: ~/Downloads/a b/, כולל README\nnext', '~'), '~/Downloads/a b/, כולל README')
+  assert.equal(at('ב~/Downloads', '~'), '~/Downloads')
+  assert.equal(at('see /Users/me/My Notes/x.md now', '/'), '/Users/me/My Notes/x.md now')
+  assert.equal(at('(/opt/tool/bin) and `code`', '/'), '/opt/tool/bin) and')
+
+  assert.equal(at('about ~/ nothing', '~'), null)
+  assert.equal(at('run /code-review ultra', '/'), null)
+  assert.equal(at('and/or/else', '/'), null)
+  assert.equal(at('on 11/12/2026', '/'), null)
+  assert.equal(at('file:///Users/me/x', '/'), null)
+})
+
+test('resolved bare paths become path nodes and everything else stays as written', () => {
+  const content = 'מקומית: ~/Downloads/a b/, כולל **README**\nrun /code-review and /tmp/missing/x'
+  const seen = []
+  const resolvePath = (candidate) => {
+    seen.push(candidate)
+    return candidate.startsWith('~/Downloads/a b/') ? '~/Downloads/a b/'.length : 0
+  }
+
+  assert.deepEqual(parseMarkdown(content, { resolvePath }), [paragraph(
+    text('מקומית: '),
+    { type: 'path', path: '~/Downloads/a b/' },
+    text(', כולל '),
+    { type: 'strong', content: [text('README')] },
+    text('\nrun /code-review and /tmp/missing/x'),
+  )])
+  assert.deepEqual(seen, ['~/Downloads/a b/, כולל **README**', '/tmp/missing/x'])
+
+  // Without a resolver, and inside code, nothing is looked up.
+  assert.deepEqual(parseMarkdown('at ~/Downloads/a'), [paragraph(text('at ~/Downloads/a'))])
+  assert.deepEqual(parseMarkdown('`~/Downloads/a`', { resolvePath: () => 99 }), [
+    paragraph({ type: 'code', text: '~/Downloads/a' }),
+  ])
+  // A resolver answer that overruns the candidate is ignored.
+  assert.deepEqual(parseMarkdown('at ~/x/y', { resolvePath: () => 99 }), [paragraph(text('at ~/x/y'))])
 })

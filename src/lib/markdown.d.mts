@@ -6,6 +6,7 @@ export type InlineNode =
   | { type: 'code'; text: string }
   | { type: 'link'; href: string; content: InlineNode[] }
   | { type: 'image'; src: string; alt: string }
+  | { type: 'path'; path: string }
 
 export type TableAlignment = 'left' | 'center' | 'right' | null
 
@@ -25,7 +26,11 @@ export type LinkTarget =
   | { kind: 'file'; path: string }
   | { kind: 'none' }
 
-export function parseMarkdown(value: unknown): MarkdownBlock[]
+export function parseMarkdown(
+  value: unknown,
+  options?: { resolvePath?: (candidate: string) => number },
+): MarkdownBlock[]
+export function barePathCandidate(text: string, index: number): string | null
 export function parseInline(value: unknown): InlineNode[]
 export function safeMarkdownHref(value: unknown): string | null
 export function classifyLinkTarget(href: unknown): LinkTarget

@@ -125,6 +125,7 @@ interface Window {
       projectPath: string
     }) => Promise<boolean>
     openPath?: (request: { path: string; projectPath?: string | null }) => Promise<{ ok: boolean; error?: string }>
+    resolvePaths?: (request: { candidates: string[] }) => Promise<{ lengths: number[] }>
     onWorkspaceProjectFocus?: (callback: (request: NativeWorkspaceProjectFocusRequest) => void) => () => void
     getWorkspaceRecoveryCandidate?: () => Promise<{ id: string; encoded: string } | null>
     getCodexConversationImport?: () => Promise<object | null>

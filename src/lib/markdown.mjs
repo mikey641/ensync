@@ -9,6 +9,13 @@ const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
 const LINK_RE = /^\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+"[^"]*")?\s*\)/
 const IMAGE_RE = /^!\[([^\]\n]*)\]\(\s*<?([^\s)>]*)>?(?:\s+"[^"]*")?\s*\)/
 const AUTOLINK_RE = /^https?:\/\/[^\s<>`]+/i
+const BARE_PATH_MAX = 400
+const BARE_ROOT_PATH_RE = /^\/[^\s/]+\/[^\s/]/
+const BARE_ROOT_PATH_LEAD_RE = /[\s([{"'“‘:=-]/
+
+// Set only while parseMarkdown runs with a `resolvePath` option; parsing is
+// synchronous, so one parse cannot observe another's resolver.
+let activePathResolver = null
 
 function pushText(nodes, value) {
   if (!value) return
@@ -98,6 +105,29 @@ function trimAutolink(url) {
   return result
 }
 
+/**
+ * Finds a local path written bare in prose: `~/…` anywhere, or `/a/b…` at the
+ * start of a word. Paths may contain spaces, so the candidate runs to the end
+ * of the line; whoever can see the disk decides how much of it is the path.
+ */
+export function barePathCandidate(text, index) {
+  const char = text[index]
+  const previous = text[index - 1]
+  if (char === '~') {
+    if (text[index + 1] !== '/' || isWhitespace(text[index + 2])) return null
+    if (previous === '/' || previous === '~') return null
+  } else if (char === '/') {
+    if (previous !== undefined && !BARE_ROOT_PATH_LEAD_RE.test(previous)) return null
+    if (!BARE_ROOT_PATH_RE.test(text.slice(index, index + BARE_PATH_MAX))) return null
+  } else {
+    return null
+  }
+  const limit = Math.min(text.length, index + BARE_PATH_MAX)
+  let end = index
+  while (end < limit && text[end] !== '\n' && text[end] !== '`') end += 1
+  return text.slice(index, end).trimEnd()
+}
+
 function parseInlineInternal(text, depth) {
   const nodes = []
   let index = 0
@@ -147,6 +177,16 @@ function parseInlineInternal(text, depth) {
             index += url.length
             continue
           }
+        }
+      }
+
+      if (activePathResolver && (char === '~' || char === '/')) {
+        const candidate = barePathCandidate(text, index)
+        const length = candidate ? activePathResolver(candidate) : 0
+        if (Number.isInteger(length) && length > 0 && length <= candidate.length) {
+          nodes.push({ type: 'path', path: candidate.slice(0, length) })
+          index += length
+          continue
         }
       }
 
@@ -437,9 +477,20 @@ export function parseInline(value) {
  * first, so code is never reinterpreted; prose that matches no construct stays
  * a paragraph with its line breaks intact. Raw HTML is never parsed — text
  * stays text.
+ *
+ * With `options.resolvePath`, local paths written bare in prose become `path`
+ * nodes. The callback receives each candidate (see `barePathCandidate`) and
+ * returns how many of its leading characters are a real path, or 0.
  */
-export function parseMarkdown(value) {
-  return parseMarkdownInternal(value, 0)
+export function parseMarkdown(value, options) {
+  const resolvePath = typeof options?.resolvePath === 'function' ? options.resolvePath : null
+  if (!resolvePath) return parseMarkdownInternal(value, 0)
+  activePathResolver = resolvePath
+  try {
+    return parseMarkdownInternal(value, 0)
+  } finally {
+    activePathResolver = null
+  }
 }
 
 /**

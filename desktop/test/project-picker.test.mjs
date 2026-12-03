@@ -239,6 +239,7 @@ test('sandboxed preload exposes only fixed native bridge invocations', async () 
     'onQueuedMessageHandoff',
     'openProjectWorkspace',
     'openPath',
+    'resolvePaths',
     'onWorkspaceProjectFocus',
     'getWorkspaceRecoveryCandidate',
     'getCodexConversationImport',

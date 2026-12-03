@@ -33,6 +33,16 @@ Link and file-opening rules:
   suffix stripped, requires the target to exist, and opens it with the OS default app
   (`shell.openPath`). Failures return `{ ok: false }` and the chip shows a transient
   "Couldn't open" state. Browser mode has no bridge, so these render as plain inline code.
+- Local paths written bare in prose (`~/…` anywhere, or a rooted `/a/b…` at the start of
+  a word) also become chips, including paths with spaces or non-Latin names. Text alone
+  cannot say where such a path ends, so `barePathCandidate` hands everything up to the end
+  of the line to `ensyncDesktop.resolvePaths` (channel `ensync:workspace:resolve-paths`,
+  `desktop/src/bare-path-resolution.mjs`), which returns the length of the longest prefix
+  that exists on disk — cut at word ends, tolerating trailing sentence punctuation and a
+  `:line[:column]` suffix. `MessageContent` parses once to collect candidates and again
+  with the answers; anything that names nothing on disk stays plain text. Relative paths
+  and cloud-drive paths are not resolved, and collapsible long messages and browser mode
+  keep bare paths as text.
 - Images with `http(s)` sources render inline (lazy-loaded, size-capped); local-path
   images render as an openable file chip — the OS viewer is the display surface.
 

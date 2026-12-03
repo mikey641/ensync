@@ -1,4 +1,4 @@
-import { createElement, Fragment, useId, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { createElement, Fragment, useEffect, useId, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronUp, Copy } from 'lucide-react'
 import { createBidiCursor } from '../lib/bidiText.mjs'
 import type { BidiCursor } from '../lib/bidiText.mjs'
@@ -65,6 +65,8 @@ function CodeBlock({ code, language }: { code: string; language: string | null }
 
 // --- Rich Markdown rendering (used when a project path is available) --------
 
+const NO_PATH_LENGTHS: ReadonlyMap<string, number> = new Map()
+
 function canOpenNatively() {
   return typeof window.ensyncDesktop?.openPath === 'function'
 }
@@ -108,6 +110,7 @@ function inlineText(nodes: InlineNode[]): string {
   return nodes.map((node) => {
     if (node.type === 'text' || node.type === 'code') return node.text
     if (node.type === 'image') return node.alt
+    if (node.type === 'path') return node.path
     return inlineText(node.content)
   }).join('')
 }
@@ -141,6 +144,8 @@ function renderInline(nodes: InlineNode[], projectPath: string | null | undefine
         }
         return <span key={key}>{renderInline(node.content, projectPath, cursor)}</span>
       }
+      case 'path':
+        return <FileChip key={key} display={node.path} path={node.path} line={null} projectPath={projectPath} />
       case 'image': {
         const target = classifyLinkTarget(node.src)
         if (target.kind === 'external' && !/^mailto:/i.test(target.url)) {
@@ -412,10 +417,37 @@ export function MessageContent({ content, collapsible = false, projectPath, onOp
 }) {
   const richMarkdown = projectPath !== undefined && projectPath !== null
   const blocks = useMemo(() => parseMessageContent(content), [content])
-  const markdownBlocks = useMemo(
-    () => (richMarkdown ? parseMarkdown(content) : []),
-    [content, richMarkdown],
-  )
+  // Paths written bare in prose can contain spaces, so only the disk knows
+  // where one ends. The first parse collects the candidates, the native shell
+  // answers how much of each exists, and the second parse turns those into
+  // chips. Unanswered candidates stay the plain text they were written as.
+  const [pathLengths, setPathLengths] = useState<ReadonlyMap<string, number>>(NO_PATH_LENGTHS)
+  const { markdownBlocks, unresolvedPaths } = useMemo(() => {
+    const unresolved = new Set<string>()
+    if (!richMarkdown) return { markdownBlocks: [] as MarkdownBlock[], unresolvedPaths: unresolved }
+    const resolvePath = (candidate: string) => {
+      const length = pathLengths.get(candidate)
+      if (length === undefined) unresolved.add(candidate)
+      return length ?? 0
+    }
+    return { markdownBlocks: parseMarkdown(content, { resolvePath }), unresolvedPaths: unresolved }
+  }, [content, richMarkdown, pathLengths])
+  useEffect(() => {
+    const resolvePaths = window.ensyncDesktop?.resolvePaths
+    if (unresolvedPaths.size === 0 || typeof resolvePaths !== 'function') return
+    const candidates = [...unresolvedPaths]
+    let cancelled = false
+    const record = (lengths: number[]) => {
+      if (cancelled) return
+      setPathLengths((current) => {
+        const next = new Map(current)
+        candidates.forEach((candidate, position) => next.set(candidate, lengths[position] ?? 0))
+        return next
+      })
+    }
+    resolvePaths({ candidates }).then((result) => record(result?.lengths ?? []), () => record([]))
+    return () => { cancelled = true }
+  }, [unresolvedPaths])
   const [collapsed, setCollapsed] = useState(false)
   const contentId = useId()
   const canCollapse = collapsible && isLongMessageContent(content)

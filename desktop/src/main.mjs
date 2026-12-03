@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, rename, stat, writeFile } from 'node:fs/promises'
+import { access, mkdir, rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, screen, shell } from 'electron'
@@ -21,6 +21,7 @@ import {
   PROJECT_FOLDER_PICKER_CHANNEL,
 } from './project-picker.mjs'
 import { createRendererCrashRecovery } from './crash-recovery.mjs'
+import { createResolvePathsHandler, WORKSPACE_RESOLVE_PATHS_CHANNEL } from './bare-path-resolution.mjs'
 import {
   createNativeIpcAuthorizer,
   createNativeTitleBarAppearanceHandler,
@@ -349,6 +350,11 @@ function registerNativeBridge() {
     const failure = await shell.openPath(target)
     return failure ? { ok: false, error: failure } : { ok: true }
   })
+  ipcMain.handle(WORKSPACE_RESOLVE_PATHS_CHANNEL, createResolvePathsHandler({
+    isAuthorized: isAuthorizedNativeEvent,
+    exists: (path) => access(path).then(() => true, () => false),
+    home: homedir(),
+  }))
   ipcMain.handle(WORKSPACE_RECOVERY_CHANNEL, createWorkspaceRecoveryHandler({
     isAuthorized: isAuthorizedNativeEvent,
     identityForWebContents: (webContents) => nativeWindows.workspaceForWebContents(webContents),
@@ -505,6 +511,7 @@ function unregisterNativeBridge() {
   ipcMain.removeListener(QUEUED_MESSAGE_HANDOFF_ACK_CHANNEL, queuedMessageHandoffs.ack)
   ipcMain.removeHandler(WORKSPACE_OPEN_PROJECT_CHANNEL)
   ipcMain.removeHandler(WORKSPACE_OPEN_PATH_CHANNEL)
+  ipcMain.removeHandler(WORKSPACE_RESOLVE_PATHS_CHANNEL)
   ipcMain.removeHandler(WORKSPACE_RECOVERY_CHANNEL)
   ipcMain.removeHandler(CODEX_CONVERSATION_IMPORT_CHANNEL)
   ipcMain.removeHandler(LOCAL_FILE_OPEN_CHANNEL)

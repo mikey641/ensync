@@ -17,6 +17,7 @@ const WORKSPACE_IDENTITY_CHANNEL = 'ensync:workspace:get-identity'
 const WORKSPACE_FOCUS_CHANNEL = 'ensync:workspace:focus'
 const WORKSPACE_OPEN_PROJECT_CHANNEL = 'ensync:workspace:open-project'
 const WORKSPACE_OPEN_PATH_CHANNEL = 'ensync:workspace:open-path'
+const WORKSPACE_RESOLVE_PATHS_CHANNEL = 'ensync:workspace:resolve-paths'
 const WORKSPACE_PROJECT_FOCUS_CHANNEL = 'ensync:workspace:focus-project'
 const ACTIVE_RUNS_PUBLISH_CHANNEL = 'ensync:workspace:publish-active-runs'
 const ACTIVE_RUN_MATCH_CHANNEL = 'ensync:workspace:match-active-run'
@@ -76,6 +77,7 @@ contextBridge.exposeInMainWorld('ensyncDesktop', Object.freeze({
   },
   openProjectWorkspace: (request) => ipcRenderer.invoke(WORKSPACE_OPEN_PROJECT_CHANNEL, request),
   openPath: (request) => ipcRenderer.invoke(WORKSPACE_OPEN_PATH_CHANNEL, request),
+  resolvePaths: (request) => ipcRenderer.invoke(WORKSPACE_RESOLVE_PATHS_CHANNEL, request),
   onWorkspaceProjectFocus: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, request) => callback(request)
