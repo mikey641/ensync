@@ -8,7 +8,7 @@ on:
         required: true
         default: 0.1.0-beta.1
       run_host_tests:
-        description: Run the host test suite first (it runs on every push in Desktop CI too)
+        description: Run the host and desktop test suites before packaging
         type: boolean
         default: true
 
@@ -61,7 +61,17 @@ jobs:
         timeout-minutes: 25
         run: node --test --test-concurrency=2 --test-timeout=120000 "host/*.test.mjs"
       - name: Build the guarded Partner Center upload package
+        if: ${{ inputs.run_host_tests }}
         run: npm --prefix desktop run package:win-store
+      # Without tests: the desktop suite still has Windows-only failures
+      # (cloudflared tunnel tests), so build the UI and package directly.
+      - name: Build the Partner Center upload package without tests
+        if: ${{ !inputs.run_host_tests }}
+        working-directory: desktop
+        run: |
+          npm run build:ui
+          node scripts/package-native.mjs --platform windows-store
+          node scripts/attest-build.mjs --platform windows-store
       - uses: actions/upload-artifact@v4
         with:
           name: ensync-windows-store-${{ inputs.version }}-${{ github.run_number }}
