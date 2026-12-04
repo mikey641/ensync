@@ -223,6 +223,7 @@ import {
   promptQueueStatusPresentation,
   turnStoppedBeforeProviderStart,
   promptSubmissionMode,
+  providerAcceptsLiveSteer,
   queueMayAdvanceAfterRun,
   queuedPromptCanStopAndSendNow,
   queuedPromptGate,
@@ -3208,7 +3209,7 @@ function App() {
     const activeRun = inFlightRunsRef.current[chatId]
     if (!entry || !activeRun) return
     if (!queuedPromptCanStopAndSendNow(entry, activeRun, {
-      liveSteerAvailable: activeRun.liveSteerReady === true && activeRun.provider === 'codex',
+      liveSteerAvailable: activeRun.liveSteerReady === true && providerAcceptsLiveSteer(activeRun.provider),
     })) {
       updateChatError(chatId, 'This queued message can no longer be matched to the running turn. It remains safely queued.')
       return
@@ -3998,12 +3999,12 @@ function App() {
       && entry.preferences.executionTargetKey === activeRun.executionTarget
       && entry.preferences.projectId === activeRun.projectId
       && entry.preferences.projectPath === activeRun.projectPath
-      && activeRun.provider === 'codex'
+      && providerAcceptsLiveSteer(activeRun.provider)
       && activeRun.executionTarget === 'local'
       && typeof activeRun.jobId === 'string'
       && Boolean(activeRun.jobId)
     if (!entry || !activeRun || !activeRun.jobId || !queuedMessage || !exactActiveCodexTurn) {
-      updateChatError(chatId, 'This queued message can no longer be matched to the exact active local Codex turn. It remains safely queued.')
+      updateChatError(chatId, 'This queued message can no longer be matched to the exact active local turn. It remains safely queued.')
       return
     }
     if (steeringChatIdsRef.current.has(chatId)) return
@@ -4293,7 +4294,7 @@ function App() {
     let action: 'push' | 'stop' | null = null
     if (activeAuthorized && reconciliation.status === 'accepted' && activeRun) {
       const liveSteerAvailable = activeRun.liveSteerReady === true
-        && activeRun.provider === 'codex'
+        && providerAcceptsLiveSteer(activeRun.provider)
         && activeRun.executionTarget === 'local'
       if (stopAndSendApproved) {
         if (activeRun.providerProcessStarted !== true
@@ -4797,7 +4798,7 @@ function App() {
               const localCanPush = Boolean(
                 sendingChatIds.has(chat.id)
                 && localActiveRun?.liveSteerReady === true
-                && localActiveRun?.provider === 'codex'
+                && providerAcceptsLiveSteer(localActiveRun?.provider)
                 && localActiveRun.executionTarget === 'local'
                 && localActiveRun.jobId
                 && occupiedHead
@@ -4809,7 +4810,7 @@ function App() {
               const localCanStopAndSend = Boolean(
                 sendingChatIds.has(chat.id)
                 && queuedPromptCanStopAndSendNow(occupiedHead, localActiveRun, {
-                  liveSteerAvailable: localActiveRun?.liveSteerReady === true && localActiveRun.provider === 'codex',
+                  liveSteerAvailable: localActiveRun?.liveSteerReady === true && providerAcceptsLiveSteer(localActiveRun.provider),
                 }),
               )
               const activeProviderId = localActiveRun?.provider ?? occupied?.provider
@@ -4836,7 +4837,7 @@ function App() {
                   sendingChatIds.has(chat.id)
                   && Boolean(inFlightRuns[chat.id]?.liveSteerReady)
                   && executionTarget.kind === 'local'
-                  && inFlightRuns[chat.id]?.provider === 'codex'
+                  && providerAcceptsLiveSteer(inFlightRuns[chat.id]?.provider)
                   && inFlightRuns[chat.id]?.executionTarget === 'local'
                   && Boolean(inFlightRuns[chat.id]?.jobId)
                   && (promptQueues[chat.id]?.length ?? 0) === 0
@@ -4848,9 +4849,9 @@ function App() {
                 liveDeliverySupported={(() => {
                   // With no active run there is no provider limit to report; keep the plain copy.
                   if (localActiveRun) {
-                    return localActiveRun.provider === 'codex' && localActiveRun.executionTarget === 'local'
+                    return providerAcceptsLiveSteer(localActiveRun.provider) && localActiveRun.executionTarget === 'local'
                   }
-                  if (occupied) return occupied.provider === 'codex' && occupied.targetKind === 'local'
+                  if (occupied) return providerAcceptsLiveSteer(occupied.provider) && occupied.targetKind === 'local'
                   return true
                 })()}
                 activeRunProviderName={activeRunProviderName}

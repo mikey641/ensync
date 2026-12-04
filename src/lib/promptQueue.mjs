@@ -207,9 +207,17 @@ export function predecessorTurnIdForPrompt(queue, messages, inFlightRun) {
     message?.role === 'user' && message.deliveryStatus === 'pending')?.turnId ?? null
 }
 
+/**
+ * Providers whose running local turn accepts a message without being stopped:
+ * Codex through its live turn, Claude through its stream-json input.
+ */
+export function providerAcceptsLiveSteer(provider) {
+  return provider === 'codex' || provider === 'claude'
+}
+
 /** A Host job can exist while provider preflight or workspace setup is still running. */
 export function activeCodexTurnCanAcceptSteering(activeRun) {
-  return activeRun?.provider === 'codex'
+  return providerAcceptsLiveSteer(activeRun?.provider)
     && activeRun.executionTarget === 'local'
     && activeRun.providerProcessStarted === true
     && Boolean(nonEmptyString(activeRun.jobId))
@@ -271,12 +279,12 @@ export function occupiedRunCanNavigate(owner, currentBinding) {
 export function occupiedRunCanHandoff(owner, entry, currentBinding) {
   const normalized = normalizedQueuedPrompt(entry)
   return occupiedRunCanNavigate(owner, currentBinding)
-    && owner?.provider === 'codex'
+    && providerAcceptsLiveSteer(owner?.provider)
     && owner?.providerProcessStarted === true
     && owner?.steerable === true
     && Boolean(normalized)
     && sameNonEmptyString(normalized.predecessorTurnId, currentBinding?.turnId)
-    && normalized.preferences.provider === 'codex'
+    && normalized.preferences.provider === owner?.provider
     && normalized.preferences.executionTargetKey === currentBinding?.targetKind
     && normalized.preferences.projectId === currentBinding?.projectId
     && normalized.preferences.projectPath === currentBinding?.projectPath
@@ -373,7 +381,7 @@ export function promptQueueStatusPresentation(gate, count, delivery) {
     }
   }
   if (gate?.state === 'waiting') {
-    // Live mid-turn delivery is Codex-only, so on every other provider the push
+    // Live mid-turn delivery is Codex and Claude only, so on every other provider the push
     // action is absent by design. Name that limit rather than leaving the user
     // to guess why a queued message cannot be promoted.
     const waitingDetail = 'It will run automatically after the current turn finishes successfully.'

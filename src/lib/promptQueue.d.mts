@@ -51,6 +51,7 @@ export type SteerableActiveRun = {
   projectId?: string
   projectPath?: string
 }
+export function providerAcceptsLiveSteer(provider: string | null | undefined): boolean
 export function activeCodexTurnCanAcceptSteering(activeRun: SteerableActiveRun | null | undefined): boolean
 export function queuedPromptCanSteerActiveTurn(entry: QueuedPrompt | undefined, activeRun: SteerableActiveRun | null | undefined): boolean
 export function queuedPromptCanStopAndSendNow(
