@@ -465,15 +465,17 @@ export class AgentWorktreeClient {
   }
 
   async list(repositoryPath, options = {}) {
-    const result = await this.#invoke(
-      'list',
-      ['ls', '--json'],
-      requiredPath(repositoryPath, 'repository path'),
-      undefined,
-      {},
-      undefined,
-      options.signal,
-    )
+    const path = requiredPath(repositoryPath, 'repository path')
+    const listOnce = () => this.#invoke('list', ['ls', '--json'], path, undefined, {}, undefined, options.signal)
+    let result
+    try {
+      result = await listOnce()
+    } catch (error) {
+      // Listing is read-only, so a timeout (usually a briefly overloaded
+      // machine) is retried once instead of failing the user's prompt.
+      if (error?.cause?.code !== 'ETIMEDOUT' || options.signal?.aborted) throw error
+      result = await listOnce()
+    }
     return this.#parseJson('list', result.stdout)
   }
 

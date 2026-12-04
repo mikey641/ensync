@@ -583,3 +583,35 @@ test('generated Git hooks have no interpreter line on POSIX and still run throug
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('a timed-out list is retried once; other failures and a second timeout are not', async () => {
+  const timeout = () => Object.assign(new Error('agent-worktree timed out without completing.'), { code: 'ETIMEDOUT' })
+  const ok = { stdout: JSON.stringify({ version: 1, worktrees: [] }), stderr: '' }
+  const clientWith = (outcomes) => {
+    const calls = []
+    const client = new AgentWorktreeClient({
+      executable: '/tools/wt',
+      storagePath: '/state/agent-worktree',
+      prepareRuntime: async () => {},
+      run: async () => {
+        calls.push(1)
+        const next = outcomes.shift()
+        if (next instanceof Error) throw next
+        return next
+      },
+    })
+    return { client, calls }
+  }
+
+  const recovered = clientWith([timeout(), ok])
+  assert.deepEqual((await recovered.client.list('/repo')).worktrees, [])
+  assert.equal(recovered.calls.length, 2)
+
+  const twice = clientWith([timeout(), timeout(), ok])
+  await assert.rejects(twice.client.list('/repo'), /timed out/)
+  assert.equal(twice.calls.length, 2)
+
+  const broken = clientWith([Object.assign(new Error('boom'), { code: 1 }), ok])
+  await assert.rejects(broken.client.list('/repo'), /boom/)
+  assert.equal(broken.calls.length, 1)
+})
