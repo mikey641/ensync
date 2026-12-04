@@ -81,6 +81,12 @@ const BACKGROUND_SHELL_WAIT_MS = 30 * 60 * 1_000
  * hold stdin open until the inactivity watchdog fails the run.
  */
 const BACKGROUND_SETTLE_MS = 30_000
+// A message sent into a running turn is folded in at Claude's next tool
+// boundary, or, when the turn was already writing its final answer, Claude
+// opens a fresh turn for it right after `result`. The fresh turn's `init`
+// arrives at once (measured against claude 2.1.336), so this short wait is
+// only there to tell the two apart before stdin closes.
+const STEER_SETTLE_MS = 5_000
 
 function backgroundTaskCount(tasks, types) {
   // An unreadable level waits for nothing, which is how the channel behaved before.
@@ -114,6 +120,14 @@ export function createClaudeQuestionChannel(options = {}) {
   // still working: progress to show, not the run's answer.
   const { write, endInput, onEvent, onHeldResult, now = () => new Date().toISOString() } = options
   const settleMs = options.backgroundSettleMs ?? BACKGROUND_SETTLE_MS
+  const steerSettleMs = options.steerSettleMs ?? STEER_SETTLE_MS
+  // Messages written into the live run since the last `result`.
+  let steersSinceResult = 0
+  let steerSettleTimer = null
+  const cancelSteerSettle = () => {
+    if (steerSettleTimer) clearTimeout(steerSettleTimer)
+    steerSettleTimer = null
+  }
   const shellWaitMs = options.backgroundShellWaitMs ?? BACKGROUND_SHELL_WAIT_MS
   const hold = options.hold ?? (() => {})
   const release = options.release ?? (() => {})
@@ -144,6 +158,7 @@ export function createClaudeQuestionChannel(options = {}) {
   }
   const finishInput = () => {
     cancelSettle()
+    cancelSteerSettle()
     cancelShellWait()
     awaitingBackground = false
     endInput()
@@ -282,6 +297,7 @@ export function createClaudeQuestionChannel(options = {}) {
       if (message.type === 'system' && message.subtype === 'init') {
         turnRunning = true
         cancelSettle()
+        cancelSteerSettle()
         syncShellWait()
         return false
       }
@@ -291,6 +307,25 @@ export function createClaudeQuestionChannel(options = {}) {
       // subagent or shell can still wake the parent, which needs stdin open.
       if (message.type === 'result') {
         turnRunning = false
+        // A live message may have been folded into this turn or may open the
+        // next one; keep stdin open briefly so the next turn can start.
+        if (steersSinceResult > 0 && message.is_error !== true) {
+          steersSinceResult = 0
+          cancelSteerSettle()
+          steerSettleTimer = setTimeout(() => {
+            steerSettleTimer = null
+            if (!closed && !turnRunning) {
+              if (liveSubagents + liveShells > 0) {
+                awaitingBackground = true
+                syncShellWait()
+              } else {
+                finishInput()
+              }
+            }
+          }, steerSettleMs)
+          steerSettleTimer.unref?.()
+          return true
+        }
         if (liveSubagents + liveShells > 0 && message.is_error !== true) {
           awaitingBackground = true
           if (typeof message.result === 'string' && message.result.trim()) onHeldResult?.(message.result.trim())
@@ -302,10 +337,27 @@ export function createClaudeQuestionChannel(options = {}) {
       }
       return false
     },
+    /** True while a message written now still reaches this run. */
+    canSteer() {
+      return !closed && (turnRunning || awaitingBackground || steerSettleTimer !== null)
+    },
+    /**
+     * Sends a message into the live run without stopping it. Claude reads it at
+     * its next tool boundary, or answers it in a follow-up turn.
+     */
+    steer(prompt) {
+      if (!this.canSteer()) return false
+      steersSinceResult += 1
+      cancelSettle()
+      cancelShellWait()
+      write(claudeUserMessageLine(prompt))
+      return true
+    },
     /** Releases every unanswered question so a dead process cannot leave the run blocked. */
     close() {
       closed = true
       cancelSettle()
+      cancelSteerSettle()
       if (shellWaitTimer) clearTimeout(shellWaitTimer)
       shellWaitTimer = null
       const cancelled = registry.closeAll()

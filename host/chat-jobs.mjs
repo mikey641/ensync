@@ -461,7 +461,7 @@ export class ChatJobService {
         true,
       )
     }
-    if (job.kind !== 'local' || job.request?.provider !== 'codex' || typeof this.#steerLocal !== 'function') {
+    if (job.kind !== 'local' || !['codex', 'claude'].includes(job.request?.provider) || typeof this.#steerLocal !== 'function') {
       throw new ChatJobError(
         'live_steer_unavailable',
         'This provider or execution target cannot accept a live instruction. The message was not delivered.',
@@ -472,7 +472,7 @@ export class ChatJobService {
     if (typeof this.#canSteerLocal !== 'function' || this.#canSteerLocal(job.id) !== true) {
       throw new ChatJobError(
         'live_steer_unavailable',
-        'Codex does not currently have an active turn that can accept this message. It was not delivered.',
+        'The agent does not currently have an active turn that can accept this message. It was not delivered.',
         409,
         true,
       )
@@ -570,7 +570,11 @@ export class ChatJobService {
               onEvent: (event) => {
                 if (event?.type === 'started') {
                   job.providerProcessStarted = true
-                  updateLeaseOwner(job.workspaceLease, { providerProcessStarted: true })
+                  updateLeaseOwner(job.workspaceLease, {
+                    providerProcessStarted: true,
+                    // A Claude run accepts live messages from its first line on.
+                    ...(job.request?.provider === 'claude' && this.#canSteerLocal?.(job.id) === true ? { steerable: true } : {}),
+                  })
                 }
                 if (event?.code === 'live_steer_ready') {
                   updateLeaseOwner(job.workspaceLease, { steerable: true })

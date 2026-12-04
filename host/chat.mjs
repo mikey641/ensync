@@ -2120,6 +2120,7 @@ export class ChatRunService {
   }
 
   canSteer(jobId) {
+    if (this.#claudeQuestionChannels.get(jobId)?.canSteer() === true) return true
     return this.#codexLiveTurns.canSteer(jobId)
   }
 
@@ -2197,6 +2198,23 @@ export class ChatRunService {
       )
     }
     const attachmentPaths = await validateAttachmentPaths(input.attachments)
+    const claude = this.#claudeQuestionChannels.get(liveTurnId)
+    if (claude) {
+      // Claude's stream-json input carries text only; attached files travel as
+      // paths it can open itself.
+      const files = attachmentPaths.length > 0
+        ? `\n\nAttached files:\n${attachmentPaths.map((path) => `- ${path}`).join('\n')}`
+        : ''
+      if (!claude.steer(`${input.prompt.trim()}${files}`)) {
+        throw new ChatRunError(
+          'live_steer_unavailable',
+          'The Claude run already finished. This message was not delivered to it.',
+          409,
+          true,
+        )
+      }
+      return { turnId: liveTurnId }
+    }
     try {
       return await this.#codexLiveTurns.steer(liveTurnId, input.prompt.trim(), attachmentPaths)
     } catch (error) {
