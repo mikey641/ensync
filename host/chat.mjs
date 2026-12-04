@@ -1237,6 +1237,10 @@ function claudeArguments(request, containment = null, { questions = false } = {}
   if (request.model) args.push('--model', request.model)
   if (request.effort) args.push('--effort', request.effort)
   if (request.sessionId) args.push('--resume', request.sessionId)
+  // Print mode never loads Claude in Chrome on its own, so without this flag
+  // an Ensync chat cannot drive the user's browser even when the extension is
+  // installed and connected. ENSYNC_CLAUDE_CHROME=0 turns it off.
+  if (process.env.ENSYNC_CLAUDE_CHROME !== '0') args.push('--chrome')
   args.push(...claudeContainmentArguments(containment))
   // Only a run that can carry an answer back opens the interactive channel;
   // see claude-questions.mjs for why these two flags travel together.

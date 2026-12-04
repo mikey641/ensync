@@ -878,6 +878,7 @@ test('Claude chat resumes a verified session without putting the prompt in argum
     'max',
     '--resume',
     sessionId,
+    '--chrome',
   ])
   assert.equal(captured[2].input, 'Continue the implementation')
   assert.equal(result.response, 'Real Claude response')
