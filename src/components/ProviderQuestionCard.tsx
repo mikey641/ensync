@@ -70,6 +70,8 @@ export function ProviderQuestionCard({
   }, [pending.questionId])
 
   const ready = questionAnswersReady(pending, selection)
+  // A tap gives no tooltip, so say on the card which questions still block Send.
+  const unanswered = pending.questions.filter((question) => !questionAnswerText(selection, question))
   const providerName = PROVIDER_NAMES[pending.provider] ?? pending.provider
   const permission = isPermissionRequest(pending)
 
@@ -161,7 +163,7 @@ export function ProviderQuestionCard({
               )}
               <p className="provider-question__preview" aria-live="polite">
                 {answer
-                  ? `Sending: ${answer}`
+                  ? `Your answer: ${answer}`
                   : approval ? 'No decision yet' : 'No answer yet'}
               </p>
             </div>
@@ -170,6 +172,13 @@ export function ProviderQuestionCard({
       </div>
 
       {error && <p className="provider-question__error" role="alert">{error}</p>}
+      {!ready && !permission && pending.questions.length > 1 && unanswered.length > 0 && (
+        <p className="provider-question__error" role="status">
+          {unanswered.length === 1
+            ? `Answer “${unanswered[0].header || unanswered[0].question.slice(0, 40)}” too, then Send.`
+            : `Answer the ${unanswered.length} remaining questions, then Send.`}
+        </p>
+      )}
 
       <div className="provider-question__actions">
         <button
