@@ -570,11 +570,24 @@ export class ChatJobService {
               onEvent: (event) => {
                 if (event?.type === 'started') {
                   job.providerProcessStarted = true
+                  const claudeSteerable = job.request?.provider === 'claude' && this.#canSteerLocal?.(job.id) === true
                   updateLeaseOwner(job.workspaceLease, {
                     providerProcessStarted: true,
                     // A Claude run accepts live messages from its first line on.
-                    ...(job.request?.provider === 'claude' && this.#canSteerLocal?.(job.id) === true ? { steerable: true } : {}),
+                    ...(claudeSteerable ? { steerable: true } : {}),
                   })
+                  if (claudeSteerable) {
+                    // The renderer offers Push now only after a Host-authored
+                    // ready notice, as Codex sends once its turn is active.
+                    this.#record(job, event)
+                    this.#record(job, {
+                      type: 'notice',
+                      code: 'live_steer_ready',
+                      message: 'Claude Code can accept a new message in this running turn.',
+                      at: new Date().toISOString(),
+                    })
+                    return
+                  }
                 }
                 if (event?.code === 'live_steer_ready') {
                   updateLeaseOwner(job.workspaceLease, { steerable: true })
