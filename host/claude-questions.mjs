@@ -70,10 +70,13 @@ const SHELL_TASK_TYPES = new Set(['local_bash'])
 
 /**
  * How long a run waits for background shells once no turn and no subagent is
- * running. Long enough for a watcher the agent promised to report on; a shell
- * still running after it is stopped by Claude when stdin closes.
+ * running; a shell still running after it is stopped by Claude when stdin
+ * closes. Most leftover shells never report: a dev server, or a command Claude
+ * auto-backgrounded because it hung (a macOS permission prompt on ~/Downloads).
+ * Thirty minutes left answered chats showing "waiting" for half an hour, so the
+ * wait only covers a short check that is about to finish.
  */
-const BACKGROUND_SHELL_WAIT_MS = 30 * 60 * 1_000
+const BACKGROUND_SHELL_WAIT_MS = 2 * 60 * 1_000
 
 /**
  * How long a subagent that has reported may take to wake the parent's follow-up
