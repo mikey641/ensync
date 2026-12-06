@@ -242,6 +242,15 @@ test('Copilot account verification is separate from its discovery-only Ensync ru
 })
 
 test('host returns real provider states and never invents usage numbers', async (context) => {
+  // Live probes run the real CLIs on this machine. Limit them to the providers
+  // the desktop app offers: probing the rest launched tools like Junie, whose
+  // signed-out usage probe opens a browser login page on every test run.
+  const previousProviders = process.env.ENSYNC_PROVIDERS
+  process.env.ENSYNC_PROVIDERS = 'claude,codex'
+  context.after(() => {
+    if (previousProviders === undefined) delete process.env.ENSYNC_PROVIDERS
+    else process.env.ENSYNC_PROVIDERS = previousProviders
+  })
   const server = createEnsyncHost()
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -256,31 +265,12 @@ test('host returns real provider states and never invents usage numbers', async 
   assert.deepEqual(health.capabilities.deliveryTargets, ['production', 'protected_branch'])
 
   const payload = await fetch(`${baseUrl}/api/providers?refresh=1`).then((response) => response.json())
-  assert.deepEqual([...payload.providers.map((provider) => provider.id)].sort(), [
-    'amp',
-    'antigravity',
-    'auggie',
-    'claude',
-    'codebuddy',
-    'codex',
-    'copilot',
-    'cursor',
-    'droid',
-    'gitlab_duo',
-    'jules',
-    'junie',
-    'kimi',
-    'kiro',
-    'ollama',
-    'oz',
-    'qoder',
-  ])
+  assert.deepEqual([...payload.providers.map((provider) => provider.id)].sort(), ['claude', 'codex'])
 
   // The live order depends on this machine's real quotas, so assert the ranking
   // invariant instead of a fixed list: availability never increases down the list.
   const ranks = payload.providers.map((provider) => availabilityRank(provider))
   assert.deepEqual(ranks, [...ranks].sort((left, right) => left - right))
-  assert.equal(payload.providers.at(-1).id, 'ollama')
 
   for (const provider of payload.providers) {
     assert.equal(provider.installed, provider.executable !== null)
@@ -305,10 +295,10 @@ test('host returns real provider states and never invents usage numbers', async 
 
   assert.deepEqual(
     payload.providers.filter((provider) => provider.chatExecution === 'supported').map((provider) => provider.id).sort(),
-    ['claude', 'codex', 'droid'],
+    ['claude', 'codex'],
   )
 
   const usage = await fetch(`${baseUrl}/api/usage`).then((response) => response.json())
-  assert.equal(usage.providers.length, 17)
+  assert.equal(usage.providers.length, 2)
   assert.equal(usage.providers.every((provider) => provider.usedPercent === null || provider.source === 'cli'), true)
 })
