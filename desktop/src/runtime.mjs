@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { access, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
 
+import { spawnHostLaunch } from './host-launch.mjs'
 import { processIsAlive, processIsLiveSince } from './process-liveness.mjs'
 
 export const HOST_READY_PREFIX = 'ENSYNC_HOST_READY:'
@@ -100,6 +101,21 @@ async function stopFailedLaunch(child, timeoutMs = 2_000) {
   const forcedExit = waitForExit()
   child.kill?.('SIGKILL')
   await forcedExit
+}
+
+async function stopDescriptorProcess(descriptor, timeoutMs = 2_000) {
+  const pid = descriptor?.pid
+  if (!Number.isInteger(pid) || pid < 1 || pid === process.pid || !processIsAlive(pid)) return
+  const waitForExit = async () => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline && processIsAlive(pid)) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50))
+    }
+  }
+  try { process.kill(pid, 'SIGTERM') } catch { return }
+  await waitForExit()
+  if (!processIsAlive(pid)) return
+  try { process.kill(pid, 'SIGKILL') } catch { /* Already gone. */ }
 }
 
 export class HostProcessController {
@@ -375,6 +391,7 @@ export class HostProcessController {
       executable = process.execPath,
       hostEntryPath,
       journalFilePath,
+      launchStrategy = spawnHostLaunch,
       spawnImpl = spawn,
       startupTimeoutMs = 20_000,
       stateFilePath,
@@ -390,7 +407,7 @@ export class HostProcessController {
     if (existing) return this.#claimDescriptor(existing, true)
 
     const releaseLaunchLock = await this.#acquireLaunchLock(stateFilePath, startupTimeoutMs)
-    let launchedChild = null
+    let launch = null
     let launchConnected = false
     try {
       if (this.releasing) throw new Error('The native shell is releasing its Ensync Host lease.')
@@ -402,7 +419,9 @@ export class HostProcessController {
       await rm(stateFilePath, { force: true })
 
       const token = randomBytes(32).toString('hex')
-      const child = spawnImpl(executable, [bootstrapPath], {
+      launch = await launchStrategy({
+        executable,
+        bootstrapPath,
         cwd,
         env: {
           ...process.env,
@@ -413,16 +432,18 @@ export class HostProcessController {
           ENSYNC_HOST_STATE_FILE: stateFilePath,
           ENSYNC_HOST_JOB_JOURNAL_FILE: journalFilePath,
         },
-        detached: true,
-        shell: false,
-        stdio: 'ignore',
-        windowsHide: true,
+        stateFilePath,
+        spawnImpl,
       })
-      launchedChild = child
-      this.child = child
+      // A strategy that hands the Host to the OS (launchd) has no child: the
+      // Host is found and fenced only through its descriptor.
+      const child = launch?.child ?? null
       let spawnError = null
-      child.once('error', (error) => { spawnError = error })
-      child.unref()
+      if (child) {
+        this.child = child
+        child.once('error', (error) => { spawnError = error })
+        child.unref()
+      }
 
       const deadline = Date.now() + startupTimeoutMs
       while (Date.now() < deadline) {
@@ -438,10 +459,19 @@ export class HostProcessController {
       }
       throw new Error('Detached Ensync Host did not become ready before the startup timeout.')
     } finally {
-      if (launchedChild && !launchConnected) {
-        await stopFailedLaunch(launchedChild)
-        if (this.child === launchedChild) this.child = null
+      if (launch && !launchConnected) {
+        const child = launch.child ?? null
+        if (child) {
+          await stopFailedLaunch(child)
+          if (this.child === child) this.child = null
+        } else {
+          await launch.stop?.()
+          // The state file was cleared under the launch lock, so a descriptor
+          // here can only belong to the Host this attempt started.
+          await stopDescriptorProcess(await this.#readDescriptor(stateFilePath))
+        }
       }
+      await launch?.cleanup?.()
       await releaseLaunchLock()
     }
   }

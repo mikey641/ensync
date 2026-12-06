@@ -14,6 +14,7 @@ import {
   createAppProtocolHandler,
   HostProcessController,
 } from './runtime.mjs'
+import { createLaunchdHostLaunch } from './host-launch.mjs'
 import {
   CHAT_FILE_PICKER_CHANNEL,
   createChatFilePickerHandler,
@@ -605,6 +606,11 @@ async function ensureRuntime() {
       },
       stateFilePath: join(app.getPath('userData'), HOST_DAEMON_STATE_FILENAME),
       journalFilePath: join(app.getPath('userData'), HOST_JOB_JOURNAL_FILENAME),
+      // Packaged macOS hands the Host to launchd so TCC treats it as Ensync.app
+      // itself rather than as a child of whichever window happened to start it.
+      ...(app.isPackaged && process.platform === 'darwin'
+        ? { launchStrategy: createLaunchdHostLaunch() }
+        : {}),
     })
     await controller.start()
     try {

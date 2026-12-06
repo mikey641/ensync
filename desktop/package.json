@@ -70,6 +70,7 @@
       "src/runtime.mjs",
       "src/local-sync-service.mjs",
       "src/process-liveness.mjs",
+      "src/host-launch.mjs",
       "package.json"
     ],
     "extraResources": [

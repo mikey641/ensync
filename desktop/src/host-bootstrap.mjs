@@ -14,6 +14,28 @@ import { pathToFileURL } from 'node:url'
 // Keep this bootstrap dependency-free: packaged builds copy it beside the bundled
 // host rather than into the Electron asar.
 const HOST_READY_PREFIX = 'ENSYNC_HOST_READY:'
+
+// A Host started by launchd (packaged macOS) receives its environment,
+// including the auth token, through a user-only file instead of argv or the
+// LaunchAgent plist. Read it once and delete it before anything else runs.
+const launchFile = process.env.ENSYNC_HOST_LAUNCH_FILE
+if (launchFile) {
+  if (!isAbsolute(launchFile)) throw new Error('ENSYNC_HOST_LAUNCH_FILE must be absolute.')
+  let launch
+  try {
+    launch = JSON.parse(await readFile(launchFile, 'utf8'))
+  } finally {
+    await rm(launchFile, { force: true })
+  }
+  if (launch?.version !== 1 || !launch.env || typeof launch.env !== 'object') {
+    throw new Error('ENSYNC_HOST_LAUNCH_FILE is invalid.')
+  }
+  for (const [key, value] of Object.entries(launch.env)) {
+    if (typeof value === 'string') process.env[key] = value
+  }
+  delete process.env.ENSYNC_HOST_LAUNCH_FILE
+}
+
 const token = process.env.ENSYNC_HOST_AUTH_TOKEN
 const stateFile = process.env.ENSYNC_HOST_STATE_FILE
 const journalFile = process.env.ENSYNC_HOST_JOB_JOURNAL_FILE
