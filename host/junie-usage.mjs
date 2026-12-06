@@ -130,7 +130,25 @@ async function prepareProbeDirectory(options) {
   return directory
 }
 
+// A signed-out Junie answers the probe with its onboarding, which opens a
+// JetBrains login page in the browser on every provider refresh. A probe that
+// reads no quota therefore pauses further probes for this long.
+const FAILED_PROBE_BACKOFF_MS = 12 * 60 * 60 * 1_000
+let probesPausedUntil = 0
+
+export function resetJunieUsageBackoff() {
+  probesPausedUntil = 0
+}
+
 export async function probeJunieUsage(executable, checkedAt = new Date().toISOString(), options = {}) {
+  const clock = options.now ?? Date.now
+  if (clock() < probesPausedUntil) return null
+  const usage = await probeJunieUsageOnce(executable, checkedAt, options)
+  probesPausedUntil = usage ? 0 : clock() + (options.backoffMs ?? FAILED_PROBE_BACKOFF_MS)
+  return usage
+}
+
+async function probeJunieUsageOnce(executable, checkedAt, options) {
   const script = junieUsageExpectScript(executable)
   if (!script) return null
   const locate = options.findExecutable ?? findExecutable

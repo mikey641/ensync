@@ -53,3 +53,24 @@ test('parseJunieUsage refuses captures without the stats panel or a balance', ()
   assert.equal(parseJunieUsage({ error: 'spawn failed', stdout: fixture() }, CHECKED_AT), null)
   assert.equal(parseJunieUsage(null, CHECKED_AT), null)
 })
+
+test('a probe that reads no quota pauses further Junie probes', async () => {
+  const { probeJunieUsage, resetJunieUsageBackoff } = await import('./junie-usage.mjs')
+  resetJunieUsageBackoff()
+  let runs = 0
+  let clock = 1_000
+  const options = {
+    now: () => clock,
+    backoffMs: 60_000,
+    findExecutable: async () => '/usr/bin/expect',
+    mkdir: async () => {},
+    runProcess: async () => { runs += 1; return { stdout: 'Continue with JetBrains account', stderr: '', code: 0 } },
+  }
+  assert.equal(await probeJunieUsage('/Users/x/.local/bin/junie', undefined, options), null)
+  assert.equal(await probeJunieUsage('/Users/x/.local/bin/junie', undefined, options), null)
+  assert.equal(runs, 1)
+  clock += 61_000
+  await probeJunieUsage('/Users/x/.local/bin/junie', undefined, options)
+  assert.equal(runs, 2)
+  resetJunieUsageBackoff()
+})
