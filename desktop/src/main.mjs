@@ -275,6 +275,7 @@ function installApplicationMenu() {
 }
 
 const WORKSPACE_OPEN_PATH_CHANNEL = 'ensync:workspace:open-path'
+const WORKSPACE_REVEAL_PATH_CHANNEL = 'ensync:workspace:reveal-path'
 
 // Resolves a message file reference to something that exists on disk: the raw
 // text first, then with a trailing :line[:column] stripped; ~ expands to the
@@ -350,6 +351,14 @@ function registerNativeBridge() {
     if (!target) return { ok: false, error: 'not-found' }
     const failure = await shell.openPath(target)
     return failure ? { ok: false, error: failure } : { ok: true }
+  })
+  // File links in chats show the item in Finder rather than opening it.
+  ipcMain.handle(WORKSPACE_REVEAL_PATH_CHANNEL, async (event, request) => {
+    if (!isAuthorizedNativeEvent(event)) return { ok: false, error: 'unauthorized' }
+    const target = resolveOpenablePath(request)
+    if (!target) return { ok: false, error: 'not-found' }
+    shell.showItemInFolder(target)
+    return { ok: true }
   })
   ipcMain.handle(WORKSPACE_RESOLVE_PATHS_CHANNEL, createResolvePathsHandler({
     isAuthorized: isAuthorizedNativeEvent,
@@ -512,6 +521,7 @@ function unregisterNativeBridge() {
   ipcMain.removeListener(QUEUED_MESSAGE_HANDOFF_ACK_CHANNEL, queuedMessageHandoffs.ack)
   ipcMain.removeHandler(WORKSPACE_OPEN_PROJECT_CHANNEL)
   ipcMain.removeHandler(WORKSPACE_OPEN_PATH_CHANNEL)
+  ipcMain.removeHandler(WORKSPACE_REVEAL_PATH_CHANNEL)
   ipcMain.removeHandler(WORKSPACE_RESOLVE_PATHS_CHANNEL)
   ipcMain.removeHandler(WORKSPACE_RECOVERY_CHANNEL)
   ipcMain.removeHandler(CODEX_CONVERSATION_IMPORT_CHANNEL)

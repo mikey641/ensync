@@ -67,6 +67,19 @@ function CodeBlock({ code, language }: { code: string; language: string | null }
 
 const NO_PATH_LENGTHS: ReadonlyMap<string, number> = new Map()
 
+/**
+ * File links show the item in Finder instead of opening it. Builds without the
+ * native reveal bridge open the containing folder instead.
+ */
+function revealInFinder(path: string, projectPath: string | null) {
+  const desktop = window.ensyncDesktop
+  if (typeof desktop?.revealPath === 'function') return desktop.revealPath({ path, projectPath })
+  const withoutLine = path.replace(/:\d+(?::\d+)?$/, '')
+  const slash = withoutLine.lastIndexOf('/')
+  const folder = slash > 0 ? withoutLine.slice(0, slash) : slash === 0 ? '/' : '.'
+  return desktop?.openPath?.({ path: folder === '.' && projectPath ? projectPath : folder, projectPath })
+}
+
 function canOpenNatively() {
   return typeof window.ensyncDesktop?.openPath === 'function'
 }
@@ -82,8 +95,8 @@ function FileChip({ display, path, line, projectPath }: {
   const open = async () => {
     let ok: boolean
     try {
-      const target = line == null ? path : `${path}:${line}`
-      const result = await window.ensyncDesktop?.openPath?.({ path: target, projectPath: projectPath ?? null })
+      void line
+      const result = await revealInFinder(path, projectPath ?? null)
       ok = result?.ok === true
     } catch {
       ok = false
@@ -238,10 +251,15 @@ function renderInlineLink(segment: MessageInlineLink, cursor: BidiCursor, key: n
         return
       }
 
-      const openLocalFile = window.ensyncDesktop?.openLocalFile
-      if (typeof openLocalFile !== 'function') return
+      if (typeof window.ensyncDesktop?.openPath !== 'function') {
+        const openLocalFile = window.ensyncDesktop?.openLocalFile
+        if (typeof openLocalFile !== 'function') return
+        event.preventDefault()
+        void openLocalFile(segment.path)
+        return
+      }
       event.preventDefault()
-      void openLocalFile(segment.path)
+      void revealInFinder(segment.path, null)
     }
 
     // A file link is already direction-isolated by dir="ltr", so its label
