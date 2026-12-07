@@ -37,8 +37,11 @@ export function isNativeWorkspaceIdentity(value) {
 
 export function shouldRetainNativeWorkspaceOnClose({ identity, quitting, platform, openWindowCount }) {
   if (!isNativeWorkspaceIdentity(identity)) return false
+  // The canonical workspace owns the historical, unsuffixed chat history. Dropping
+  // it while secondary windows stay open made every saved chat vanish on the next
+  // launch, with no way to reopen it, so it is always retained.
   return Boolean(quitting)
-    || (identity.kind === 'canonical' && openWindowCount === 1)
+    || identity.kind === 'canonical'
     || (platform !== 'darwin' && openWindowCount === 1)
 }
 

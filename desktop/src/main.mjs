@@ -889,6 +889,8 @@ if (!singleInstance) {
     registerNativeBridge()
     installApplicationMenu()
     nativeWorkspaceStore.ensureRestorable()
+    // Older builds could drop the canonical workspace; reopen it so saved chats stay reachable.
+    nativeWorkspaceStore.ensureCanonical()
     // The update service schedules its own checks: 30 seconds after this
     // resolves, then hourly, honouring the user's `update.mode`. A build that is
     // unsupported, unsigned, Store-managed or without a feed lands in Disabled

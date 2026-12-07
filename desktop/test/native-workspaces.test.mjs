@@ -69,9 +69,11 @@ test('manually closing canonical beside another window retires its relaunch iden
   const canonical = store.ensureCanonical()
   const relay = store.createIsolated()
   const nadlan = store.createIsolated()
+  // Closing the main window while others stay open must not drop the saved chats.
   assert.equal(shouldRetainNativeWorkspaceOnClose({
     identity: canonical, quitting: false, platform: 'darwin', openWindowCount: 3,
-  }), false)
+  }), true)
+  // A store that already lost it (older builds) still restores isolated windows.
   store.remove(canonical.id)
 
   const relaunched = createNativeWorkspaceStore({ filePath, createId: () => IDS[index++] })
@@ -94,7 +96,7 @@ test('manual isolated close is discarded while app quit retains open workspaces'
   }), true)
   assert.equal(shouldRetainNativeWorkspaceOnClose({
     identity: canonical, quitting: false, platform: 'win32', openWindowCount: 2,
-  }), false)
+  }), true)
   assert.equal(shouldRetainNativeWorkspaceOnClose({
     identity: canonical, quitting: false, platform: 'darwin', openWindowCount: 1,
   }), true)
