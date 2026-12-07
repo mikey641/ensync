@@ -261,3 +261,44 @@ test('a process that exits mid-probe takes its runProcess children with it', { s
   if (alive) { try { process.kill(pid, 'SIGKILL') } catch {} }
   assert.equal(alive, false, 'the probe outlived the process that started it')
 })
+
+test('a CLI that outlives its exit bound after input ends is stopped, and that is not a timeout', async () => {
+  const startedAt = Date.now()
+  const result = await runProcess(
+    process.execPath,
+    // Like Claude waiting on a hung background shell: output is done, the process lingers.
+    ['-e', 'process.stdout.write("answer");process.stdin.resume();process.stdin.on("end",()=>{});setInterval(()=>{},1000)'],
+    {
+      input: '',
+      keepStdinOpen: true,
+      onSession: (session) => setTimeout(() => session.endInput({ exitGraceMs: 60 }), 40),
+      inactivityTimeoutMs: 5_000,
+      hardTimeoutMs: 5_000,
+      terminationGraceMs: 25,
+    },
+  )
+
+  assert.equal(result.terminatedAfterInputEnd, true)
+  assert.equal(result.timedOut, false)
+  assert.equal(result.aborted, false)
+  assert.equal(result.stdout, 'answer')
+  assert.ok(Date.now() - startedAt < 2_000)
+})
+
+test('a CLI that exits inside its exit bound is left alone', async () => {
+  const result = await runProcess(
+    process.execPath,
+    ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.stdout.write("done"))'],
+    {
+      input: '',
+      keepStdinOpen: true,
+      onSession: (session) => setTimeout(() => session.endInput({ exitGraceMs: 2_000 }), 20),
+      inactivityTimeoutMs: 5_000,
+      hardTimeoutMs: 5_000,
+    },
+  )
+
+  assert.equal(result.terminatedAfterInputEnd, false)
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout, 'done')
+})

@@ -1610,7 +1610,7 @@ export class ChatRunService {
     const questionChannel = questionsEnabled
       ? createClaudeQuestionChannel({
           write: (chunk) => session?.write(chunk),
-          endInput: () => session?.endInput(),
+          endInput: (endOptions) => session?.endInput(endOptions),
           hold: () => session?.holdInactivity(),
           release: () => session?.releaseInactivity(),
           onEvent: (event) => emitAdvisory(options.onEvent, redactedRunEvent(event)),
@@ -1702,7 +1702,10 @@ export class ChatRunService {
     }
     const outputTruncated = processResult.truncation?.stdout
       ?? (processResult.outputTruncated ? true : null)
-    if (processResult.exitCode !== 0) {
+    // Stopped by the Host after the turn's result arrived and input closed:
+    // the answer is complete, only a lingering background shell was cut off.
+    const stoppedAfterAnswer = processResult.terminatedAfterInputEnd === true
+    if (processResult.exitCode !== 0 && !stoppedAfterAnswer) {
       if (quotaFailureIsSafe(request.provider, processResult.stdout, processResult.stderr, { outputTruncated })) {
         throw quotaError(request.provider, true)
       }

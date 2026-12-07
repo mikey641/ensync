@@ -84,6 +84,10 @@ const BACKGROUND_SHELL_WAIT_MS = 2 * 60 * 1_000
  * hold stdin open until the inactivity watchdog fails the run.
  */
 const BACKGROUND_SETTLE_MS = 30_000
+// How long Claude may keep running after the Host closes its input. Claude
+// waits for its own background shells before exiting, so a hung one (an `ls`
+// stuck on a macOS privacy prompt, say) would hold an answered run open.
+const EXIT_AFTER_INPUT_MS = 15_000
 // A message sent into a running turn is folded in at Claude's next tool
 // boundary, or, when the turn was already writing its final answer, Claude
 // opens a fresh turn for it right after `result`. The fresh turn's `init`
@@ -132,6 +136,7 @@ export function createClaudeQuestionChannel(options = {}) {
     steerSettleTimer = null
   }
   const shellWaitMs = options.backgroundShellWaitMs ?? BACKGROUND_SHELL_WAIT_MS
+  const exitAfterInputMs = options.exitAfterInputMs ?? EXIT_AFTER_INPUT_MS
   const hold = options.hold ?? (() => {})
   const release = options.release ?? (() => {})
   const registry = options.registry ?? new ProviderQuestionRegistry({ idPrefix: 'claude' })
@@ -164,7 +169,7 @@ export function createClaudeQuestionChannel(options = {}) {
     cancelSteerSettle()
     cancelShellWait()
     awaitingBackground = false
-    endInput()
+    endInput({ exitGraceMs: exitAfterInputMs })
   }
   // An idle parent waiting only on shells is silent by design, so the watchdog
   // is held and this bound replaces it. A live subagent keeps its own output

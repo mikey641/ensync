@@ -507,6 +507,10 @@ export function runProcess(executable, args, options = {}) {
     let inactivityTimer = null
     let hardTimer = null
     let questionHoldTimer = null
+    // Set when the caller closed stdin with an exit bound and the CLI outlived it:
+    // the run had already finished, so stopping the process is not a failure.
+    let exitGraceTimer = null
+    let terminatedAfterInputEnd = false
     // A CLI that is blocked on a question Ensync put to the person is not hung.
     // The interactive session holds the watchdog for exactly that window.
     let inactivityHeld = false
@@ -649,9 +653,23 @@ export function runProcess(executable, args, options = {}) {
         child.stdin.write(chunk, 'utf8')
         return true
       },
-      endInput: () => {
+      // `exitGraceMs` bounds how long the CLI may linger after its input ends.
+      // Claude waits for its own background shells before exiting, so a hung
+      // shell would otherwise hold a run whose answer was already delivered.
+      endInput: (endOptions = {}) => {
         if (!hasInput || child.stdin.destroyed || child.stdin.writableEnded) return false
         child.stdin.end()
+        const graceMs = endOptions.exitGraceMs
+        if (Number.isFinite(graceMs) && graceMs > 0 && !exitGraceTimer) {
+          exitGraceTimer = setTimeout(() => {
+            exitGraceTimer = null
+            if (settled || timedOut || aborted) return
+            if (child.exitCode !== null || child.signalCode !== null) return
+            terminatedAfterInputEnd = true
+            terminate()
+          }, graceMs)
+          exitGraceTimer.unref?.()
+        }
         return true
       },
       // Holding the watchdog is what keeps a person's thinking time from
@@ -696,6 +714,7 @@ export function runProcess(executable, args, options = {}) {
       if (hardTimer) clearTimeout(hardTimer)
       if (inactivityTimer) clearTimeout(inactivityTimer)
       if (questionHoldTimer) clearTimeout(questionHoldTimer)
+      if (exitGraceTimer) clearTimeout(exitGraceTimer)
       if (forceKillTimer) clearTimeout(forceKillTimer)
       if (treeSampleTimer) clearInterval(treeSampleTimer)
       options.signal?.removeEventListener('abort', onAbort)
@@ -710,6 +729,7 @@ export function runProcess(executable, args, options = {}) {
         timedOut,
         timeoutReason,
         aborted,
+        terminatedAfterInputEnd,
         processTreeQuiescent,
         outputTruncated: Boolean(stdoutCapture.truncation || stderrCapture.truncation),
       })

@@ -921,7 +921,7 @@ test('an answer for a job with no live droid session is refused rather than drop
 // until the next chunk strands exactly that frame and hangs every run.
 
 function claudeRunService(projectPath, script) {
-  const captured = { args: null, input: null, keepStdinOpen: null, endInputCalled: 0 }
+  const captured = { args: null, input: null, keepStdinOpen: null, endInputCalled: 0, endInputOptions: null }
   const service = new ChatRunService({
     statusService: {
       async get() {
@@ -942,12 +942,13 @@ function claudeRunService(projectPath, script) {
       const written = []
       options.onSession?.({
         write: (chunk) => { written.push(chunk); return true },
-        endInput: () => { captured.endInputCalled += 1; return true },
+        endInput: (endOptions) => { captured.endInputCalled += 1; captured.endInputOptions = endOptions ?? null; return true },
         holdInactivity: () => {},
         releaseInactivity: () => {},
       })
-      const stdout = await script({ onStdout: options.onStdout, written })
-      return { exitCode: 0, error: null, timedOut: false, aborted: false, stderr: '', stdout }
+      const out = await script({ onStdout: options.onStdout, written })
+      const base = { exitCode: 0, error: null, timedOut: false, aborted: false, stderr: '' }
+      return typeof out === 'string' ? { ...base, stdout: out } : { ...base, ...out }
     },
   })
   return { service, captured, projectPath }
@@ -1331,4 +1332,30 @@ test('a claude question carries the text written immediately before it', async (
   }))
   const second = await waitFor(() => events.filter((event) => event.type === 'question')[1])
   assert.equal(second.message, null)
+})
+
+test('a claude run stopped after its answer because a background shell hung still returns the answer', async (context) => {
+  const projectPath = await mkdtemp(join(tmpdir(), 'ensync-question-run-'))
+  context.after(() => rm(projectPath, { recursive: true, force: true }))
+
+  const sessionId = '9f1a8f2e-4c5d-4a2b-8f3e-1c2d3e4f5a6b'
+  const frames = [
+    { type: 'system', subtype: 'init', session_id: sessionId },
+    { type: 'result', subtype: 'success', is_error: false, result: 'Imported all three companies.', session_id: sessionId },
+  ]
+  const stdout = `${frames.map((frame) => JSON.stringify(frame)).join('\n')}\n`
+  const { service, captured } = claudeRunService(projectPath, async ({ onStdout }) => {
+    onStdout(stdout)
+    // The Host closed input with an exit bound and Claude outlived it.
+    return { stdout, exitCode: null, signal: 'SIGTERM', terminatedAfterInputEnd: true }
+  })
+
+  const result = await service.run(
+    { provider: 'claude', projectPath, prompt: 'Run the import' },
+    { liveTurnId: 'job-claude-stopped-after-answer', onEvent: () => {} },
+  )
+
+  assert.equal(captured.endInputCalled, 1)
+  assert.ok(captured.endInputOptions?.exitGraceMs > 0)
+  assert.equal(result.response, 'Imported all three companies.')
 })
