@@ -38,3 +38,5 @@ export function buildAutoContextPrompt(input: {
   gitStatusReason: string
   providerMode?: 'auto' | 'fixed'
 }): string
+
+export function buildTranscriptReplayPrompt(transcript: string, prompt: string, limit?: number): string

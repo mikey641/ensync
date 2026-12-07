@@ -161,7 +161,7 @@ import {
   resolveFallbackProviderOrder,
   writeStoredFallbackProviderOrder,
 } from './lib/automaticRoutingPreferences.mjs'
-import { buildAutoContextPrompt } from './lib/autoContextPrompt.mjs'
+import { buildAutoContextPrompt, buildTranscriptReplayPrompt } from './lib/autoContextPrompt.mjs'
 import { appendFallbackReason, safeFallbackProof } from './lib/safeFallback.mjs'
 import { retryableFailedTurn } from './lib/failedTurnRetry.mjs'
 import {
@@ -3686,7 +3686,7 @@ function App() {
             gitStatusReason: handoffGitStatusReason,
             providerMode: chatToSend.providerMode ?? 'auto',
           })
-        : canResume || !transcript ? prompt : `${transcript}\n\nUser: ${prompt}`
+        : canResume || !transcript ? prompt : buildTranscriptReplayPrompt(transcript, prompt)
       const effectivePrompt = basePrompt
       const requestedModel = null
       const requestedEffort = runPreferences.requestedEffort

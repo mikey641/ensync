@@ -103,3 +103,22 @@ Before editing, read the applicable repository instructions and relevant .ensync
   }
   return `${header}${transcriptLabel}${omissionNotice}${retainedTranscript}${requestBlock}`
 }
+
+/**
+ * Plain (non-capsule) replay of a chat that cannot resume its provider session:
+ * the transcript plus the new request. Long chats drop their oldest turns so the
+ * prompt stays under the host's input limit instead of being rejected.
+ */
+export function buildTranscriptReplayPrompt(transcript, prompt, limit = AUTO_CONTEXT_PROMPT_LIMIT) {
+  if (!transcript) return prompt
+  const requestBlock = `\n\nUser: ${prompt}`
+  const full = `${transcript}${requestBlock}`
+  if (full.length <= limit) return full
+  const notice = (omitted) => `[${omitted.toLocaleString()} characters from the oldest conversation turns were omitted to stay within the host input limit.]\n\n`
+  let budget = Math.max(0, limit - requestBlock.length - notice(transcript.length).length)
+  if (budget === 0) return prompt
+  let retained = transcript.slice(-budget)
+  const paragraph = retained.indexOf('\n\n')
+  if (paragraph > 0 && paragraph < retained.length - 2) retained = retained.slice(paragraph + 2)
+  return `${notice(transcript.length - retained.length)}${retained}${requestBlock}`
+}
