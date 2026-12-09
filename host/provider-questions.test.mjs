@@ -516,6 +516,40 @@ test('a background shell that never exits ends the claude run after the bounded 
   assert.equal(state.released, 1)
 })
 
+const claudeToolUse = (name, input) => JSON.stringify({
+  type: 'assistant',
+  message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${name}`, name, input }] },
+})
+
+test('a deliberate background wait (Monitor or timed background Bash) outlasts the 2-minute shell bound', async () => {
+  const { channel, state } = claudeChannel({ backgroundShellWaitMs: 10 })
+  // Like a render watcher: an until-loop with its own 80 ms budget.
+  channel.handleLine(claudeToolUse('Bash', { command: 'until [ -f done ]; do sleep 1; done', run_in_background: true, timeout: 80 }))
+  channel.handleLine(claudeLevel(['b1', 'local_bash']))
+  channel.handleLine(claudeResult('Rendering; I will continue when it finishes.'))
+  await pause(40)
+  assert.equal(state.ended, 0, 'cut off before the declared wait elapsed')
+  await waitFor(() => state.ended === 1)
+})
+
+test('a Monitor timeout extends the shell wait, capped', async () => {
+  const { channel, state } = claudeChannel({ backgroundShellWaitMs: 10, deliberateWaitCapMs: 60 })
+  channel.handleLine(claudeToolUse('Monitor', { command: 'tail -F log', timeout_ms: 3_600_000 }))
+  channel.handleLine(claudeLevel(['m1', 'local_bash']))
+  channel.handleLine(claudeResult('Watching the log.'))
+  await pause(30)
+  assert.equal(state.ended, 0)
+  await waitFor(() => state.ended === 1)
+})
+
+test('an auto-backgrounded or untimed shell keeps the short bound', async () => {
+  const { channel, state } = claudeChannel({ backgroundShellWaitMs: 10 })
+  channel.handleLine(claudeToolUse('Bash', { command: 'npm run dev', run_in_background: true }))
+  channel.handleLine(claudeLevel(['b1', 'local_bash']))
+  channel.handleLine(claudeResult('Started the dev server.'))
+  await waitFor(() => state.ended === 1)
+})
+
 test('a live subagent waits without the shell bound, which applies once only shells remain', async () => {
   const { channel, state } = claudeChannel({ backgroundShellWaitMs: 10 })
   channel.handleLine(claudeLevel(['a1', 'local_agent'], ['b1', 'local_bash']))

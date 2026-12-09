@@ -79,6 +79,26 @@ const SHELL_TASK_TYPES = new Set(['local_bash'])
 const BACKGROUND_SHELL_WAIT_MS = 2 * 60 * 1_000
 
 /**
+ * A wait Claude started on purpose (a Monitor, or a background Bash with its own
+ * timeout, such as an `until` loop on a long render) says how long it expects to
+ * take. The shell wait honours that deadline instead of the 2-minute bound, so a
+ * 15-minute render is not cut off mid-way. Capped so a runaway timeout cannot
+ * hold a chat for hours.
+ */
+const DELIBERATE_WAIT_CAP_MS = 60 * 60 * 1_000
+
+/** Deadline (ms from now) a tool_use declares for a deliberate background wait, or 0. */
+export function deliberateWaitMs(block, capMs = DELIBERATE_WAIT_CAP_MS) {
+  if (!block || block.type !== 'tool_use' || !block.input || typeof block.input !== 'object') return 0
+  const { name, input } = block
+  let ms = 0
+  if (name === 'Monitor') ms = Number(input.timeout_ms) || 0
+  else if (name === 'Bash' && input.run_in_background === true) ms = Number(input.timeout) || 0
+  if (!Number.isFinite(ms) || ms <= 0) return 0
+  return Math.min(ms, capMs)
+}
+
+/**
  * How long a subagent that has reported may take to wake the parent's follow-up
  * turn. Claude opens it within milliseconds; a report that wakes nothing must not
  * hold stdin open until the inactivity watchdog fails the run.
@@ -137,6 +157,10 @@ export function createClaudeQuestionChannel(options = {}) {
   }
   const shellWaitMs = options.backgroundShellWaitMs ?? BACKGROUND_SHELL_WAIT_MS
   const exitAfterInputMs = options.exitAfterInputMs ?? EXIT_AFTER_INPUT_MS
+  const deliberateCapMs = options.deliberateWaitCapMs ?? DELIBERATE_WAIT_CAP_MS
+  const clock = options.clock ?? (() => Date.now())
+  // Latest deadline of a wait Claude started on purpose in this run.
+  let deliberateUntil = 0
   const hold = options.hold ?? (() => {})
   const release = options.release ?? (() => {})
   const registry = options.registry ?? new ProviderQuestionRegistry({ idPrefix: 'claude' })
@@ -182,11 +206,12 @@ export function createClaudeQuestionChannel(options = {}) {
     }
     if (shellWaitTimer) return
     hold()
+    const waitMs = Math.max(shellWaitMs, deliberateUntil - clock())
     shellWaitTimer = setTimeout(() => {
       shellWaitTimer = null
       release()
       if (!closed && awaitingBackground && !turnRunning) finishInput()
-    }, shellWaitMs)
+    }, waitMs)
     shellWaitTimer.unref?.()
   }
   // The assistant text Claude wrote immediately before the AskUserQuestion call
@@ -257,6 +282,14 @@ export function createClaudeQuestionChannel(options = {}) {
         return false
       }
       if (!message || typeof message !== 'object' || Array.isArray(message)) return false
+
+      if (message.type === 'assistant' && Array.isArray(message.message?.content)) {
+        for (const block of message.message.content) {
+          const ms = deliberateWaitMs(block, deliberateCapMs)
+          if (ms > 0) deliberateUntil = Math.max(deliberateUntil, clock() + ms)
+        }
+        return false
+      }
 
       if (message.type === 'control_cancel_request') {
         const questionId = inFlight.get(message.request_id)
