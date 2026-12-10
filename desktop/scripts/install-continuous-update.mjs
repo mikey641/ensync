@@ -115,7 +115,17 @@ async function main() {
 
   const domain = `gui/${userInfo().uid}`
   await execFile('launchctl', ['bootout', `${domain}/${LABEL}`]).catch(() => {})
-  await execFile('launchctl', ['bootstrap', domain, plistPath])
+  // `bootout` returns before the old job is gone; bootstrapping it meanwhile
+  // fails with "5: Input/output error", so wait for the unload and retry.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await execFile('launchctl', ['bootstrap', domain, plistPath])
+      break
+    } catch (error) {
+      if (attempt >= 20) throw error
+      await new Promise((settle) => setTimeout(settle, 500))
+    }
+  }
   console.log(`Installed and started ${LABEL} (${plistPath}).`)
   console.log(`Log: ${logFile}`)
 }
