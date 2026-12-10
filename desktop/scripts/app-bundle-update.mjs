@@ -318,6 +318,59 @@ export async function readMainCommit({ repoRoot = REPO_ROOT } = {}) {
   }
 }
 
+/**
+ * The commit every machine should run: the remote's main, not this checkout's
+ * local branch. Each Mac lands work and pushes it to GitHub, so following the
+ * local branch meant one Mac never saw what another pushed until someone pulled
+ * by hand. The fetch moves only the remote-tracking ref; the shared checkout's
+ * branch, index and working tree are never touched, because other sessions keep
+ * uncommitted edits there. A failed fetch (offline, auth) falls back to the
+ * last fetched remote ref and reports the error. A checkout without the remote
+ * follows its local main, as before.
+ */
+export async function readUpstreamMainCommit({
+  repoRoot = REPO_ROOT,
+  remote = 'origin',
+  branch = 'main',
+  fetch = true,
+} = {}) {
+  const git = (args, timeout = 10_000) => execFile('git', args, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout,
+    windowsHide: true,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  })
+  try {
+    await git(['remote', 'get-url', remote])
+  } catch {
+    return { commit: await readMainCommit({ repoRoot }), source: 'local', fetchError: null }
+  }
+  let fetchError = null
+  if (fetch) {
+    try {
+      await git(['fetch', '--quiet', '--no-tags', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], 60_000)
+    } catch (error) {
+      fetchError = (error?.stderr || error?.message || String(error)).trim().split('\n')[0]
+    }
+  }
+  try {
+    const { stdout } = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}^{commit}`])
+    return { commit: stdout.trim() || null, source: 'remote', fetchError }
+  } catch {
+    return { commit: null, source: 'remote', fetchError }
+  }
+}
+
+async function sameFileContents(left, right) {
+  try {
+    const [a, b] = await Promise.all([readFile(left), readFile(right)])
+    return a.equals(b)
+  } catch {
+    return false
+  }
+}
+
 function exited(child, name) {
   return new Promise((resolveExit, rejectExit) => {
     child.once('error', rejectExit)
@@ -346,7 +399,20 @@ export async function exportCommit({ repoRoot = REPO_ROOT, commit, destination }
   archive.stdout.pipe(extract.stdin)
   await Promise.all([exited(archive, 'git archive'), exited(extract, 'tar')])
   if (await pathExists(join(repoRoot, 'node_modules'))) {
-    await symlink(join(repoRoot, 'node_modules'), join(destination, 'node_modules'), 'dir')
+    // Reuse the checkout's dependencies only when the commit declares the same
+    // ones. A commit pushed from another machine may add or bump a package the
+    // checkout never installed, so it gets a clean install of its own lockfile.
+    const lockfile = join(destination, 'package-lock.json')
+    if (!await pathExists(lockfile) || await sameFileContents(join(repoRoot, 'package-lock.json'), lockfile)) {
+      await symlink(join(repoRoot, 'node_modules'), join(destination, 'node_modules'), 'dir')
+    } else {
+      await execFile('npm', ['ci', '--no-audit', '--no-fund'], {
+        cwd: destination,
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 10 * 60_000,
+        windowsHide: true,
+      })
+    }
   }
   return destination
 }

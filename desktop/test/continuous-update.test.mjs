@@ -15,11 +15,13 @@ import {
   pathExists,
   performIncrementalUpdate,
   readMainCommit,
+  readUpstreamMainCommit,
   updateHostFiles,
   updateUiFiles,
   waitForProcessExit,
 } from '../scripts/app-bundle-update.mjs'
 import { runContinuousUpdateCheck } from '../scripts/continuous-update.mjs'
+import { LABEL, launchAgentPlist, stableNodePath } from '../scripts/install-continuous-update.mjs'
 
 async function makeTempDir(prefix = 'ensync-update-test-') {
   return mkdtemp(join(tmpdir(), prefix))
@@ -412,4 +414,87 @@ test('the shared app updater refuses bundle mutation while landing is active', a
 
   assert.deepEqual(result, { changed: [], total: 0, relaunched: false, deferred: true })
   assert.equal(await pathExists(join(hostDest, 'server.mjs')), false)
+})
+
+function gitIn(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+async function commitFile(repo, name, text) {
+  await writeFile(join(repo, name), text)
+  gitIn(repo, 'add', '.')
+  gitIn(repo, '-c', 'user.email=test@test.com', '-c', 'user.name=Test', 'commit', '-q', '-m', name)
+  return gitIn(repo, 'rev-parse', 'HEAD')
+}
+
+test('readUpstreamMainCommit follows what another machine pushed, not the local branch', async (context) => {
+  const root = await makeTempDir('ensync-upstream-')
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const remote = join(root, 'remote.git')
+  const here = join(root, 'here')
+  const other = join(root, 'other')
+  gitIn(root, 'init', '-q', '--bare', '-b', 'main', remote)
+  gitIn(root, 'clone', '-q', remote, other)
+  gitIn(other, 'checkout', '-q', '-b', 'main')
+  await commitFile(other, 'a.txt', 'a')
+  gitIn(other, 'push', '-q', 'origin', 'main')
+  gitIn(root, 'clone', '-q', remote, here)
+  const localBefore = gitIn(here, 'rev-parse', 'main')
+
+  const pushed = await commitFile(other, 'b.txt', 'b')
+  gitIn(other, 'push', '-q', 'origin', 'main')
+
+  const result = await readUpstreamMainCommit({ repoRoot: here })
+  assert.equal(result.commit, pushed)
+  assert.equal(result.source, 'remote')
+  assert.equal(result.fetchError, null)
+  assert.equal(gitIn(here, 'rev-parse', 'main'), localBefore, 'the local branch is never moved')
+  assert.equal(gitIn(here, 'status', '--porcelain'), '', 'the working tree is never touched')
+})
+
+test('readUpstreamMainCommit keeps the last fetched commit when the remote is unreachable', async (context) => {
+  const root = await makeTempDir('ensync-upstream-offline-')
+  context.after(() => rm(root, { recursive: true, force: true }))
+  const remote = join(root, 'remote.git')
+  const here = join(root, 'here')
+  gitIn(root, 'init', '-q', '--bare', '-b', 'main', remote)
+  gitIn(root, 'clone', '-q', remote, here)
+  gitIn(here, 'checkout', '-q', '-b', 'main')
+  const commit = await commitFile(here, 'a.txt', 'a')
+  gitIn(here, 'push', '-q', 'origin', 'main')
+  await rm(remote, { recursive: true, force: true })
+
+  const result = await readUpstreamMainCommit({ repoRoot: here })
+  assert.equal(result.commit, commit)
+  assert.equal(typeof result.fetchError, 'string')
+})
+
+test('readUpstreamMainCommit falls back to local main without an origin remote', async (context) => {
+  const repo = await makeTempDir('ensync-upstream-local-')
+  context.after(() => rm(repo, { recursive: true, force: true }))
+  gitIn(repo, 'init', '-q', '-b', 'main')
+  const commit = await commitFile(repo, 'a.txt', 'a')
+
+  assert.deepEqual(await readUpstreamMainCommit({ repoRoot: repo }), { commit, source: 'local', fetchError: null })
+})
+
+test('the LaunchAgent runs this checkout\'s continuous-update with the given Node', () => {
+  const plist = launchAgentPlist({
+    node: '/opt/node/bin/node',
+    repoRoot: '/Users/me/dev/ensync & co',
+    logFile: '/Users/me/.ensync/continuous-update.log',
+    path: '/opt/node/bin:/usr/bin',
+  })
+  assert.match(plist, new RegExp(`<string>${LABEL}</string>`))
+  assert.match(plist, /<string>\/opt\/node\/bin\/node<\/string>/)
+  assert.match(plist, /<string>\/Users\/me\/dev\/ensync &amp; co\/desktop\/scripts\/continuous-update\.mjs<\/string>/)
+  assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/)
+  assert.doesNotMatch(plist, /& co/)
+})
+
+test('the LaunchAgent uses Homebrew\'s upgrade-proof node link, not the versioned Cellar path', async () => {
+  const cellar = '/opt/homebrew/Cellar/node@22/22.22.0_1/bin/node'
+  assert.equal(await stableNodePath(cellar, async () => true), '/opt/homebrew/opt/node@22/bin/node')
+  assert.equal(await stableNodePath(cellar, async () => false), cellar)
+  assert.equal(await stableNodePath('/usr/local/bin/node', async () => true), '/usr/local/bin/node')
 })

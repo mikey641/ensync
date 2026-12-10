@@ -1,7 +1,9 @@
 /**
  * Local continuous-update service for the installed Ensync app.
  *
- * Polls the repository's main branch. When main advances, the service exports
+ * Polls GitHub's main branch (the `origin` remote; a checkout without one
+ * follows its local main). Every Mac pushes landed work there, so it is the one
+ * source each installed app follows. When main advances, the service exports
  * that exact commit, never the shared checkout: other sessions keep uncommitted
  * edits there, and the installed app must run only landed work. It rebuilds the
  * UI from the export and copies changed host and UI files into the installed
@@ -44,7 +46,7 @@ import {
   pathExists,
   performIncrementalUpdate,
   readHostDescriptor,
-  readMainCommit,
+  readUpstreamMainCommit,
   stopBundledSyncService,
   waitForProcessExit,
 } from './app-bundle-update.mjs'
@@ -56,6 +58,9 @@ const MIN_INTERVAL_MS = 3_000
 // An idle Host retires on its next lifecycle tick (at most five seconds) once
 // the app's lease is gone; the bound only covers a Host that stayed busy.
 const HOST_RETIRE_TIMEOUT_MS = 30_000
+// Polls stay cheap: GitHub is asked at most once a minute, and the polls in
+// between compare against the last fetched ref.
+const FETCH_INTERVAL_MS = 60_000
 
 function parseArgs(argv = process.argv) {
   const intervalIndex = argv.indexOf('--interval')
@@ -98,6 +103,22 @@ function logDeferral(commit, reason) {
   log(`main advanced to ${commit.slice(0, 12)}, but ${reason}; waiting.`)
 }
 
+let lastFetchAt = 0
+let lastFetchError = null
+/** GitHub's main, fetched at most once per FETCH_INTERVAL_MS. */
+async function readFollowedCommit() {
+  const fetch = Date.now() - lastFetchAt >= FETCH_INTERVAL_MS
+  if (fetch) lastFetchAt = Date.now()
+  const { commit, fetchError } = await readUpstreamMainCommit({ fetch })
+  if (fetch && fetchError !== lastFetchError) {
+    log(fetchError
+      ? `Could not fetch origin/main (${fetchError}); following the last fetched commit.`
+      : 'Fetching origin/main works again.')
+    lastFetchError = fetchError
+  }
+  return commit
+}
+
 function errorMessage(error) {
   return error instanceof Error ? error.message : String(error)
 }
@@ -109,7 +130,7 @@ export const defaultUpdateDependencies = Object.freeze({
   log,
   logDeferral,
   pathExists,
-  readMainCommit: () => readMainCommit(),
+  readMainCommit: () => readFollowedCommit(),
   loadLastSeenCommit,
   saveLastSeenCommit,
   hasActiveLanding: () => hasActiveLanding(),
@@ -227,12 +248,12 @@ export async function runContinuousUpdateCheck({ hostOnly = false, ...overrides 
 async function main() {
   const { intervalMs, once, hostOnly } = parseArgs()
 
-  log(`Watching main${hostOnly ? ' (host-only)' : ''} every ${intervalMs}ms.`)
+  log(`Watching origin/main${hostOnly ? ' (host-only)' : ''} every ${intervalMs}ms.`)
 
   // On first start, record the current commit without rebuilding, so the
   // service doesn't immediately kill and relaunch the app the user just
   // opened. Subsequent advances trigger the rebuild.
-  const currentCommit = await readMainCommit()
+  const currentCommit = await readFollowedCommit()
   if (currentCommit && !await loadLastSeenCommit()) {
     log(`First start; recording current main ${currentCommit.slice(0, 12)} without rebuilding.`)
     await saveLastSeenCommit(currentCommit)
