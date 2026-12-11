@@ -17,6 +17,7 @@ export function removeAbandonedNativeWorkspaceStorage(
 ): number
 export function getNativeWorkspaceIdentity(): NativeWorkspaceIdentity
 export function getRetainedNativeWorkspaceIds(): string[]
+export function getRetainedNativeWorkspacesObservedAt(): string | null
 export function getRetainedNativeWorkspaces(): Array<{ id: string; kind: NativeWorkspaceIdentity['kind'] }>
 export function refreshRetainedNativeWorkspaces(target?: unknown): Promise<Array<{ id: string; kind: NativeWorkspaceIdentity['kind'] }>>
 export function getInitialNativeProjectLaunch(): {

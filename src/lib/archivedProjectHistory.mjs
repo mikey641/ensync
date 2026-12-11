@@ -9,7 +9,9 @@ import {
 import { workspaceProjectHistoryScore } from './nativeWorkspaceRouting.mjs'
 import { mergeRecoveredWorkspaceState } from './workspaceRecovery.mjs'
 
-const RETIRED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3$/i
+// Staging and backup are complete checksummed commits too: a window that
+// could only write its staging slot (storage quota) must still be found.
+const RETIRED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-staging|-backup)?$/i
 const MAX_RETIRED_WORKSPACES = 128
 const MAX_RECOVERY_MARKERS = 256
 const CHAT_SCOPED_KEYS = [

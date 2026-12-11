@@ -2454,3 +2454,10 @@ kbd {
 .composer__toolbar .send-button--ready:hover {
   background: var(--accent-ui-strong);
 }
+
+/* Persistence failures must stay visible above other reminders. */
+.workspace-persistence-warning {
+  top: 58px;
+  bottom: auto;
+  z-index: 160;
+}

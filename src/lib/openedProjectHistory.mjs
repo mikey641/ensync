@@ -1,7 +1,6 @@
 import {
   createWorkspaceSnapshotKeys,
   readWorkspaceSnapshot,
-  WORKSPACE_SNAPSHOT_STORAGE_KEY,
 } from './workspacePersistence.mjs'
 import {
   NATIVE_WORKSPACE_ID_PATTERN,
@@ -10,8 +9,11 @@ import {
 } from './nativeWorkspaceIdentity.mjs'
 import { workspaceProjectHistoryScore } from './nativeWorkspaceRouting.mjs'
 
-const ISOLATED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3$/i
+// Staging and backup are complete checksummed commits too: a window that
+// could only write its staging slot (storage quota) must still be found.
+const ISOLATED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-staging|-backup)?$/i
 const MAX_STORED_WORKSPACES = 128
+const CANONICAL_SNAPSHOT_SLOTS = new Set(Object.values(createWorkspaceSnapshotKeys()))
 
 const CHAT_SCOPED_KEYS = [
   'chatSessions',
@@ -95,13 +97,14 @@ function meaningfulProjectSnapshot(snapshot, request, workspaceId) {
     : null
 }
 
-function storedProjectSnapshots(storage, request, sourcePrimaryKey) {
+function storedProjectSnapshots(storage, request, sourceKeys) {
   if (typeof storage?.key !== 'function' || !Number.isSafeInteger(storage.length)) return []
+  const sourceSlots = new Set(Object.values(sourceKeys))
   const workspaces = new Map()
   for (let index = 0; index < storage.length && workspaces.size < MAX_STORED_WORKSPACES; index += 1) {
     const primaryKey = storage.key(index) ?? ''
-    if (primaryKey === sourcePrimaryKey) continue
-    if (primaryKey === WORKSPACE_SNAPSHOT_STORAGE_KEY) {
+    if (sourceSlots.has(primaryKey)) continue
+    if (CANONICAL_SNAPSHOT_SLOTS.has(primaryKey)) {
       workspaces.set('canonical', createWorkspaceSnapshotKeys())
       continue
     }
@@ -146,7 +149,7 @@ export function recoverOpenedProjectHistory(currentState, storage, options = {})
   const source = meaningfulProjectSnapshot(readWorkspaceSnapshot(storage, { keys }), request, sourceWorkspace.id)
   const candidates = [
     ...(source ? [source] : []),
-    ...storedProjectSnapshots(storage, request, keys.primary),
+    ...storedProjectSnapshots(storage, request, keys),
   ]
   candidates.sort((left, right) => right.score - left.score
     || right.snapshot.committedAt.localeCompare(left.snapshot.committedAt)

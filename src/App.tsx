@@ -289,11 +289,18 @@ import {
   getNativeWorkspaceIdentity,
   getRetainedNativeWorkspaceIds,
   getRetainedNativeWorkspaces,
+  getRetainedNativeWorkspacesObservedAt,
   isCanonicalWorkspace,
   isNativeWorkspaceIdentity,
   refreshRetainedNativeWorkspaces,
   workspaceStorageKey,
 } from './lib/nativeWorkspaceIdentity.mjs'
+import {
+  commitWorkspaceSnapshotReclaimingOrphans,
+  isStorageQuotaError,
+  mergeOrphanWorkspaceChats,
+  pruneOrphanWorkspaceStorage,
+} from './lib/orphanWorkspaceStorage.mjs'
 import {
   exactNativeChatFocusCanApply,
   findReferencedOwningConversation,
@@ -450,6 +457,8 @@ type StoredState = {
   conversationImportIds?: string[]
   /** Retired native-window project histories already merged into canonical. */
   archivedProjectRecoveryIds?: string[]
+  /** Orphaned native-window revisions/projects whose chats were merged here. */
+  orphanWorkspaceMergeIds?: string[]
 }
 
 type PersistedInFlightRun = {
@@ -472,6 +481,26 @@ type PersistedInFlightRun = {
   liveSteerReady?: boolean
   continuityStateRequired?: boolean
   gitReason?: string
+}
+
+// A window the shell no longer retains never reopens. Before its bytes can be
+// reclaimed, chats of projects this window has open move here; the marker list
+// keeps the merge idempotent. Failure must never block hydration.
+function mergeOrphanChatsIntoHydratedState(state: StoredState | null, identity: ReturnType<typeof getNativeWorkspaceIdentity>): StoredState | null {
+  if (!state || !isNativeWorkspaceIdentity(identity)) return state
+  try {
+    const merged = mergeOrphanWorkspaceChats(state, window.localStorage, {
+      currentWorkspace: identity,
+      retainedWorkspaces: getRetainedNativeWorkspaces(),
+    })
+    if (merged.summary.mergedChats > 0) {
+      console.warn('[ensync-workspace-persistence] merged chats from closed windows', merged.summary)
+    }
+    return merged.state
+  } catch (error) {
+    console.error('[ensync-workspace-persistence] orphan chat merge failed', error)
+    return state
+  }
 }
 
 function readInitialStoredState(): StoredState | null {
@@ -505,9 +534,10 @@ function readInitialStoredState(): StoredState | null {
       retainedWorkspaceIds: getRetainedNativeWorkspaceIds(),
     }).state
     const projectLaunch = getInitialNativeProjectLaunch()
-    return projectLaunch
+    const opened = projectLaunch
       ? recoverOpenedProjectHistory(withArchivedProjects, window.localStorage, { projectLaunch }).state
       : withArchivedProjects
+    return mergeOrphanChatsIntoHydratedState(opened, identity)
   } catch {
     return null
   }
@@ -937,6 +967,7 @@ function App() {
   const recentProjectRecoveryIds = hydrated?.recentProjectRecoveryIds ?? []
   const conversationImportIds = hydrated?.conversationImportIds ?? []
   const archivedProjectRecoveryIds = hydrated?.archivedProjectRecoveryIds ?? []
+  const orphanWorkspaceMergeIds = hydrated?.orphanWorkspaceMergeIds ?? []
   const [chats, setChats] = useState<Chat[]>(() => (hydrated?.chats ?? initialChats).map(normalizeChatModelChoice))
   const [tabs, setTabs] = useState<WorkspaceTab[]>(
     Array.isArray(hydrated?.tabs)
@@ -1213,23 +1244,73 @@ function App() {
     recentProjectRecoveryIds,
     conversationImportIds,
     archivedProjectRecoveryIds,
+    orphanWorkspaceMergeIds,
   }
   const workspaceSnapshotRef = useRef(workspaceSnapshot)
   workspaceSnapshotRef.current = workspaceSnapshot
 
+  // A failed commit used to be logged only, so a full localStorage quota let a
+  // window run for hours without persisting anything. Every outcome now drives
+  // a visible warning that stays until a full commit succeeds again.
+  const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null)
+  const orphanPruneDoneRef = useRef(false)
   const commitWorkspace = useCallback((overrides?: Partial<StoredState>) => {
+    const report = (message: string | null) => queueMicrotask(() => setPersistenceWarning(message))
+    const state = compactWorkspaceSnapshot({ ...workspaceSnapshotRef.current, ...overrides })
+    const native = isNativeWorkspaceIdentity(nativeWorkspaceIdentity)
+    const orphanOptions = {
+      currentWorkspace: nativeWorkspaceIdentity,
+      retainedWorkspaces: getRetainedNativeWorkspaces(),
+      retainedObservedAt: getRetainedNativeWorkspacesObservedAt(),
+    }
     try {
-      commitWorkspaceSnapshot(
-        window.localStorage,
-        compactWorkspaceSnapshot({ ...workspaceSnapshotRef.current, ...overrides }),
-        { keys: workspaceSnapshotKeys },
-      )
+      const result = native
+        ? commitWorkspaceSnapshotReclaimingOrphans(window.localStorage, state, {
+            ...orphanOptions,
+            keys: workspaceSnapshotKeys,
+            onDiscard: (orphan, lostChats) => {
+              if (lostChats.length > 0) {
+                console.error('[ensync-workspace-persistence] storage full: discarded a closed window snapshot with chats no open window holds', {
+                  workspaceId: orphan.id,
+                  chats: lostChats.map((chat) => ({ id: chat.id, title: chat.title })),
+                })
+              }
+            },
+          })
+        : { commit: commitWorkspaceSnapshot(window.localStorage, state, { keys: workspaceSnapshotKeys }), degraded: false, reclaimed: null }
+      if (result.reclaimed && result.reclaimed.evictedKeys.length > 0) {
+        console.warn('[ensync-workspace-persistence] reclaimed storage from closed windows', result.reclaimed)
+      }
+      if (result.degraded || result.commit.source !== 'primary') {
+        console.error('[ensync-workspace-persistence] only the staging copy of this window could be written; storage is nearly full')
+        report('Local storage is nearly full. This window was saved only to its recovery copy. Close unused Ensync windows; Ensync will keep retrying.')
+        if (native) void refreshRetainedNativeWorkspaces(window).catch(() => undefined)
+        return true
+      }
+      report(null)
+      if (native && !orphanPruneDoneRef.current) {
+        // Startup housekeeping runs once, after this window's state (including
+        // chats merged from closed windows) is durably written.
+        orphanPruneDoneRef.current = true
+        try {
+          const pruned = pruneOrphanWorkspaceStorage(window.localStorage, { ...orphanOptions, pendingState: state })
+          if (pruned.pruned) console.warn('[ensync-workspace-persistence] pruned closed-window storage', pruned)
+        } catch (error) {
+          console.error('[ensync-workspace-persistence] orphan prune failed', error)
+        }
+      }
       return true
     } catch (error) {
       console.error('[ensync-workspace-persistence]', error)
+      report(isStorageQuotaError(error)
+        ? 'Ensync cannot save this window: local storage is full. Recent changes exist only in memory until space is freed. Close unused Ensync windows, then retry.'
+        : `Ensync cannot save this window: ${error instanceof Error ? error.message : String(error)}`)
+      // A window opened since this renderer started may be the one now full;
+      // refresh the roster so the next attempt can reclaim newer orphans.
+      if (native) void refreshRetainedNativeWorkspaces(window).catch(() => undefined)
       return false
     }
-  }, [workspaceSnapshotKeys])
+  }, [nativeWorkspaceIdentity, workspaceSnapshotKeys])
 
   const saveAgentUpdatePreferences = useCallback((update: AgentUpdatePreferences | ((current: AgentUpdatePreferences) => AgentUpdatePreferences)) => {
     setAgentUpdatePreferences((current) => writeAgentUpdatePreferences(
@@ -4954,6 +5035,13 @@ function App() {
           <div><strong>Weekly agent update review</strong><p>Review all {installedAgentProviders.length} installed {installedAgentProviders.length === 1 ? 'provider' : 'providers'}. Ensync runs only verified native updater commands and otherwise uses the provider's own updater or official guide.</p></div>
           <button type="button" className="button button--primary" onClick={reviewAgentUpdates}>Review agents</button>
           <button type="button" className="button button--ghost" onClick={acknowledgeAgentUpdate}>Later</button>
+        </div>
+      )}
+      {persistenceWarning && (
+        <div className="agent-update-reminder agent-update-reminder--error workspace-persistence-warning" role="alert">
+          <span><CircleHelp size={17} /></span>
+          <div><strong>This window is not being saved</strong><p>{persistenceWarning}</p></div>
+          <button type="button" className="button button--primary" onClick={() => { commitWorkspace() }}>Retry save</button>
         </div>
       )}
       {!agentUpdateReminderDue && agentUpdateNotice && !settingsOpen && !wizardOpen && (

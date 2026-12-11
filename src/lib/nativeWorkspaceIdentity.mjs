@@ -11,6 +11,7 @@ let currentWorkspace = CANONICAL_WORKSPACE
 let retainedWorkspaceIds = Object.freeze([])
 let retainedWorkspaces = Object.freeze([])
 let initialProjectLaunch = null
+let retainedObservedAt = null
 
 export function isNativeWorkspaceIdentity(value) {
   return Boolean(
@@ -106,6 +107,7 @@ function applyWorkspaceIdentityResponse(normalized) {
   retainedWorkspaceIds = Object.freeze([...normalized.retainedIds])
   retainedWorkspaces = Object.freeze([...normalized.retainedWorkspaces])
   initialProjectLaunch = normalized.projectLaunch
+  retainedObservedAt = new Date().toISOString()
   return currentWorkspace
 }
 
@@ -197,6 +199,7 @@ export async function refreshRetainedNativeWorkspaces(target = globalThis) {
   }
   retainedWorkspaceIds = Object.freeze([...normalized.retainedIds])
   retainedWorkspaces = Object.freeze([...normalized.retainedWorkspaces])
+  retainedObservedAt = new Date().toISOString()
   return getRetainedNativeWorkspaces()
 }
 
@@ -207,6 +210,11 @@ export function getNativeWorkspaceIdentity() {
 /** Shell-authenticated identities which are still eligible for relaunch. */
 export function getRetainedNativeWorkspaceIds() {
   return [...retainedWorkspaceIds]
+}
+
+/** ISO time the retained roster was last read from the shell, or null. */
+export function getRetainedNativeWorkspacesObservedAt() {
+  return retainedObservedAt
 }
 
 /** Shell-authenticated retained identities, including canonical storage kind. */
