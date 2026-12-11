@@ -1,7 +1,8 @@
 import { createWorkspaceSnapshotKeys, readWorkspaceSnapshot } from './workspacePersistence.mjs'
+import { getWorkspaceSnapshotStorage } from './durableWorkspaceStorage.mjs'
 import { getNativeWorkspaceIdentity, workspaceStorageKey } from './nativeWorkspaceIdentity.mjs'
 
-const SCOPED_SNAPSHOT_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-(?:staging|backup))?$/i
+const SCOPED_SNAPSHOT_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-(?:staging|backup|durable))?$/i
 const LEGACY_WORKSPACE_KEYS = ['ensync-workspace-v2', 'relay-workspace-v2']
 const MAX_SOURCE_WORKSPACES = 128
 const MAX_PROJECTS = 128
@@ -145,7 +146,7 @@ export async function initializeNativeRecentProjects(target = globalThis) {
   // is never offered back to the shell in the first place.
   const known = await bridge.getRecentProjects()
   if (typeof known?.homePath === 'string' && known.homePath) homeDirectory = known.homePath
-  const candidates = excludesHome(collectNativeRecentProjectCandidates(target.localStorage))
+  const candidates = excludesHome(collectNativeRecentProjectCandidates(getWorkspaceSnapshotStorage(target)))
   const state = await bridge.migrateRecentProjects(candidates)
   if (!state || !Array.isArray(state.projects)) throw new Error('Ensync could not load global recent projects.')
   return { status: 'ready', projects: publish(state.projects, state.homePath) }

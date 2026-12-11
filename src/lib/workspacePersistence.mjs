@@ -1,6 +1,12 @@
 export const WORKSPACE_SNAPSHOT_STORAGE_KEY = 'ensync-workspace-snapshot-v3'
 export const WORKSPACE_SNAPSHOT_STAGING_KEY = 'ensync-workspace-snapshot-v3-staging'
 export const WORKSPACE_SNAPSHOT_BACKUP_KEY = 'ensync-workspace-snapshot-v3-backup'
+/**
+ * Virtual slot served by the desktop durable storage overlay
+ * (durableWorkspaceStorage.mjs) from the main-process file store. Plain
+ * localStorage never holds it, so browser builds read it as empty.
+ */
+export const WORKSPACE_SNAPSHOT_DURABLE_KEY = 'ensync-workspace-snapshot-v3-durable'
 
 const SNAPSHOT_FORMAT = 'ensync-workspace'
 const SNAPSHOT_VERSION = 3
@@ -11,6 +17,7 @@ export function createWorkspaceSnapshotKeys(storageKeyFor = (key) => key) {
     primary: storageKeyFor(WORKSPACE_SNAPSHOT_STORAGE_KEY),
     staging: storageKeyFor(WORKSPACE_SNAPSHOT_STAGING_KEY),
     backup: storageKeyFor(WORKSPACE_SNAPSHOT_BACKUP_KEY),
+    durable: storageKeyFor(WORKSPACE_SNAPSHOT_DURABLE_KEY),
   })
 }
 
@@ -20,6 +27,9 @@ function snapshotKeys(options) {
   const keys = options?.keys ?? DEFAULT_SNAPSHOT_KEYS
   if (!keys || typeof keys.primary !== 'string' || typeof keys.staging !== 'string' || typeof keys.backup !== 'string') {
     throw new TypeError('Valid primary, staging, and backup workspace keys are required.')
+  }
+  if (keys.durable !== undefined && typeof keys.durable !== 'string') {
+    throw new TypeError('The durable workspace key must be a string.')
   }
   return keys
 }
@@ -69,13 +79,14 @@ function decodeSnapshot(value, source) {
 export function readWorkspaceSnapshot(storage, options = {}) {
   const keys = snapshotKeys(options)
   const candidates = [
+    ...(keys.durable ? [decodeSnapshot(storage.getItem(keys.durable), 'durable')] : []),
     decodeSnapshot(storage.getItem(keys.primary), 'primary'),
     decodeSnapshot(storage.getItem(keys.staging), 'staging'),
     decodeSnapshot(storage.getItem(keys.backup), 'backup'),
   ].filter(Boolean)
   if (candidates.length === 0) return null
 
-  const priority = { primary: 3, staging: 2, backup: 1 }
+  const priority = { durable: 4, primary: 3, staging: 2, backup: 1 }
   candidates.sort((left, right) => right.revision - left.revision
     || priority[right.source] - priority[left.source])
   const selected = candidates[0]
@@ -84,8 +95,21 @@ export function readWorkspaceSnapshot(storage, options = {}) {
     revision: selected.revision,
     committedAt: selected.committedAt,
     source: selected.source,
-    recovered: selected.source !== 'primary',
+    recovered: selected.source !== 'primary' && selected.source !== 'durable',
   }
+}
+
+/** Like readWorkspaceSnapshot, but also returns the selected slot's exact bytes. */
+export function readWorkspaceSnapshotEncoded(storage, options = {}) {
+  const keys = snapshotKeys(options)
+  const selected = readWorkspaceSnapshot(storage, { keys })
+  if (!selected) return null
+  return { ...selected, key: keys[selected.source], encoded: storage.getItem(keys[selected.source]) }
+}
+
+/** Revision of an encoded snapshot envelope, or null when it is not valid. */
+export function workspaceSnapshotRevision(encoded) {
+  return decodeSnapshot(encoded, 'primary')?.revision ?? null
 }
 
 function encodeSnapshot(state, revision, committedAt) {
@@ -101,9 +125,13 @@ function encodeSnapshot(state, revision, committedAt) {
 }
 
 /**
- * Commits synchronously using staging -> backup -> primary. localStorage writes
- * are atomic per key; a failure leaves either the staged commit or the previous
- * primary/backup readable. This cannot recover state that was never written.
+ * Commits synchronously. With the desktop durable overlay (`storage.durable`)
+ * the snapshot goes to the main-process file store first; once that write is
+ * verified, the now-older localStorage copies are removed to free quota. If
+ * the durable write fails, or in browser builds, it falls back to localStorage
+ * using staging -> backup -> primary; the result then carries `durableError`.
+ * localStorage writes are atomic per key; a failure leaves either the staged
+ * commit or the previous primary/backup readable.
  */
 export function commitWorkspaceSnapshot(storage, state, options = {}) {
   const keys = snapshotKeys(options)
@@ -112,6 +140,36 @@ export function commitWorkspaceSnapshot(storage, state, options = {}) {
   const revision = (current?.revision ?? 0) + 1
   const encoded = encodeSnapshot(state, revision, committedAt)
 
+  let durableError = null
+  if (storage.durable === true && keys.durable) {
+    try {
+      storage.setItem(keys.durable, encoded)
+      if (storage.getItem(keys.durable) !== encoded) {
+        throw new Error('The durable workspace snapshot could not be verified.')
+      }
+      for (const key of [keys.staging, keys.backup, keys.primary]) {
+        const existing = storage.getItem(key)
+        if (existing === null) continue
+        const existingRevision = decodeSnapshot(existing, 'primary')?.revision ?? 0
+        if (existingRevision <= revision) storage.removeItem(key)
+      }
+      return { revision, committedAt, source: 'durable' }
+    } catch (error) {
+      durableError = error
+    }
+  }
+  const withDurableError = (result) => (durableError ? { ...result, durableError } : result)
+  try {
+    return withDurableError(commitLocalSnapshot(storage, keys, encoded, revision, committedAt))
+  } catch (error) {
+    if (durableError && error && typeof error === 'object') {
+      try { error.durableError = durableError } catch { /* frozen host error */ }
+    }
+    throw error
+  }
+}
+
+function commitLocalSnapshot(storage, keys, encoded, revision, committedAt) {
   storage.setItem(keys.staging, encoded)
   if (storage.getItem(keys.staging) !== encoded) {
     throw new Error('The workspace staging snapshot could not be verified.')

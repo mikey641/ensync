@@ -9,7 +9,7 @@ import {
 
 // Staging and backup are complete checksummed commits too: a window that
 // could only write its staging slot (storage quota) must still be found.
-const RETIRED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-staging|-backup)?$/i
+const RETIRED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-staging|-backup|-durable)?$/i
 const MAX_RETIRED_WORKSPACES = 128
 const MAX_RECENT_PROJECTS = 128
 const MAX_RECOVERY_MARKERS = 256

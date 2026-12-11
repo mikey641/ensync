@@ -9,7 +9,7 @@ The UI is a React/Vite prototype. A production build should use a small native d
 
 ## Boundaries
 
-1. The desktop app owns windows, tabs, preferences, credential prompts, and local project selection.
+1. The desktop app owns windows, tabs, preferences, credential prompts, and local project selection. Each native window's workspace snapshot (chats, tabs, projects) is durable in the main process under `userData/workspaces-v1/` (checksummed envelope, temp file + fsync + rename, one `.bak`), committed through synchronous IPC so unload-time commits are on disk when the call returns. Renderer localStorage is only a fallback when the disk is unwritable and the sole store in browser builds; snapshot bytes are never removed from it without a verified disk copy (`workspaces-v1/archive/` for evictions).
 2. Ensync Host owns CLI discovery, process isolation, subscriptions, job queues, usage telemetry, and encrypted remote access. Installing a Windows client through Microsoft Store does not move execution or provider credentials away from the selected local or remote Host.
 3. Agent adapters normalize streaming events, session IDs, limit/reset signals, tool calls, and final responses.
 4. The router retries another subscription only for availability, authentication, quota, or capacity failures. It must not replay after a mutating tool call.

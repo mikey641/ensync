@@ -8,6 +8,7 @@ import {
   getNativeWorkspaceIdentity,
   workspaceStorageKey,
 } from './nativeWorkspaceIdentity.mjs'
+import { getWorkspaceSnapshotStorage } from './durableWorkspaceStorage.mjs'
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i
 
@@ -148,7 +149,7 @@ export async function initializeNativeConversationImport(target = globalThis) {
 
   const identity = getNativeWorkspaceIdentity()
   const keys = createWorkspaceSnapshotKeys((key) => workspaceStorageKey(key, identity))
-  const currentSnapshot = readWorkspaceSnapshot(target.localStorage, { keys })
+  const currentSnapshot = readWorkspaceSnapshot(getWorkspaceSnapshotStorage(target), { keys })
   const result = mergeImportedConversationState(currentSnapshot?.state ?? {}, candidate)
   const current = currentSnapshot?.state ?? {}
   const alreadyOpen = current.activeTabId === result.summary.tabId
@@ -159,8 +160,8 @@ export async function initializeNativeConversationImport(target = globalThis) {
     && !result.summary.addedTab
   if (alreadyOpen) return { status: 'already_applied', summary: result.summary }
 
-  const commit = commitWorkspaceSnapshot(target.localStorage, compactWorkspaceSnapshot(result.state), { keys })
-  const verified = readWorkspaceSnapshot(target.localStorage, { keys })
+  const commit = commitWorkspaceSnapshot(getWorkspaceSnapshotStorage(target), compactWorkspaceSnapshot(result.state), { keys })
+  const verified = readWorkspaceSnapshot(getWorkspaceSnapshotStorage(target), { keys })
   if (!verified?.state?.chats?.some((chat) => chat.id === result.summary.chatId)
     || verified.state.activeTabId !== result.summary.tabId) {
     throw new Error('The imported Codex conversation could not be verified in the v3 workspace snapshot.')

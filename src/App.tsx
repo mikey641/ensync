@@ -297,10 +297,11 @@ import {
 } from './lib/nativeWorkspaceIdentity.mjs'
 import {
   commitWorkspaceSnapshotReclaimingOrphans,
-  isStorageQuotaError,
   mergeOrphanWorkspaceChats,
   pruneOrphanWorkspaceStorage,
+  workspacePersistenceWarning,
 } from './lib/orphanWorkspaceStorage.mjs'
+import { getWorkspaceSnapshotStorage } from './lib/durableWorkspaceStorage.mjs'
 import {
   exactNativeChatFocusCanApply,
   findReferencedOwningConversation,
@@ -489,7 +490,7 @@ type PersistedInFlightRun = {
 function mergeOrphanChatsIntoHydratedState(state: StoredState | null, identity: ReturnType<typeof getNativeWorkspaceIdentity>): StoredState | null {
   if (!state || !isNativeWorkspaceIdentity(identity)) return state
   try {
-    const merged = mergeOrphanWorkspaceChats(state, window.localStorage, {
+    const merged = mergeOrphanWorkspaceChats(state, getWorkspaceSnapshotStorage(window), {
       currentWorkspace: identity,
       retainedWorkspaces: getRetainedNativeWorkspaces(),
     })
@@ -507,7 +508,7 @@ function readInitialStoredState(): StoredState | null {
   try {
     const identity = getNativeWorkspaceIdentity()
     const keys = createWorkspaceSnapshotKeys((key) => workspaceStorageKey(key, identity))
-    const snapshot = readWorkspaceSnapshot<StoredState>(window.localStorage, { keys })
+    const snapshot = readWorkspaceSnapshot<StoredState>(getWorkspaceSnapshotStorage(window), { keys })
     const legacyStates = isCanonicalWorkspace(identity)
       ? [STORAGE_KEY, LEGACY_STORAGE_KEY].flatMap((key) => {
           const value = localStorage.getItem(key)
@@ -524,18 +525,18 @@ function readInitialStoredState(): StoredState | null {
     const reconciled = stored
       ? reconcileInterruptedWorkspaceState(stored, { preserveHostJobs: true }).state
       : null
-    const withRecentProjects = recoverRecentProjectHistory(reconciled, window.localStorage, {
+    const withRecentProjects = recoverRecentProjectHistory(reconciled, getWorkspaceSnapshotStorage(window), {
       identity,
       retainedWorkspaceIds: getRetainedNativeWorkspaceIds(),
       legacyStates,
     }).state
-    const withArchivedProjects = recoverArchivedProjectHistory(withRecentProjects, window.localStorage, {
+    const withArchivedProjects = recoverArchivedProjectHistory(withRecentProjects, getWorkspaceSnapshotStorage(window), {
       identity,
       retainedWorkspaceIds: getRetainedNativeWorkspaceIds(),
     }).state
     const projectLaunch = getInitialNativeProjectLaunch()
     const opened = projectLaunch
-      ? recoverOpenedProjectHistory(withArchivedProjects, window.localStorage, { projectLaunch }).state
+      ? recoverOpenedProjectHistory(withArchivedProjects, getWorkspaceSnapshotStorage(window), { projectLaunch }).state
       : withArchivedProjects
     return mergeOrphanChatsIntoHydratedState(opened, identity)
   } catch {
@@ -1265,7 +1266,7 @@ function App() {
     }
     try {
       const result = native
-        ? commitWorkspaceSnapshotReclaimingOrphans(window.localStorage, state, {
+        ? commitWorkspaceSnapshotReclaimingOrphans(getWorkspaceSnapshotStorage(window), state, {
             ...orphanOptions,
             keys: workspaceSnapshotKeys,
             onDiscard: (orphan, lostChats) => {
@@ -1277,23 +1278,23 @@ function App() {
               }
             },
           })
-        : { commit: commitWorkspaceSnapshot(window.localStorage, state, { keys: workspaceSnapshotKeys }), degraded: false, reclaimed: null }
+        : { commit: commitWorkspaceSnapshot(getWorkspaceSnapshotStorage(window), state, { keys: workspaceSnapshotKeys }), degraded: false, reclaimed: null }
       if (result.reclaimed && result.reclaimed.evictedKeys.length > 0) {
         console.warn('[ensync-workspace-persistence] reclaimed storage from closed windows', result.reclaimed)
       }
-      if (result.degraded || result.commit.source !== 'primary') {
-        console.error('[ensync-workspace-persistence] only the staging copy of this window could be written; storage is nearly full')
-        report('Local storage is nearly full. This window was saved only to its recovery copy. Close unused Ensync windows; Ensync will keep retrying.')
+      const warning = workspacePersistenceWarning({ result })
+      report(warning)
+      if (warning) {
+        console.error('[ensync-workspace-persistence]', warning, result.commit.durableError ?? '')
         if (native) void refreshRetainedNativeWorkspaces(window).catch(() => undefined)
         return true
       }
-      report(null)
       if (native && !orphanPruneDoneRef.current) {
         // Startup housekeeping runs once, after this window's state (including
         // chats merged from closed windows) is durably written.
         orphanPruneDoneRef.current = true
         try {
-          const pruned = pruneOrphanWorkspaceStorage(window.localStorage, { ...orphanOptions, pendingState: state })
+          const pruned = pruneOrphanWorkspaceStorage(getWorkspaceSnapshotStorage(window), { ...orphanOptions, pendingState: state })
           if (pruned.pruned) console.warn('[ensync-workspace-persistence] pruned closed-window storage', pruned)
         } catch (error) {
           console.error('[ensync-workspace-persistence] orphan prune failed', error)
@@ -1302,9 +1303,7 @@ function App() {
       return true
     } catch (error) {
       console.error('[ensync-workspace-persistence]', error)
-      report(isStorageQuotaError(error)
-        ? 'Ensync cannot save this window: local storage is full. Recent changes exist only in memory until space is freed. Close unused Ensync windows, then retry.'
-        : `Ensync cannot save this window: ${error instanceof Error ? error.message : String(error)}`)
+      report(workspacePersistenceWarning({ error }))
       // A window opened since this renderer started may be the one now full;
       // refresh the roster so the next attempt can reclaim newer orphans.
       if (native) void refreshRetainedNativeWorkspaces(window).catch(() => undefined)
@@ -1605,7 +1604,7 @@ function App() {
     if (!isNativeWorkspaceIdentity(nativeWorkspaceIdentity)) return {}
     const retainedWorkspaces = getRetainedNativeWorkspaces()
     return Object.fromEntries(chats.flatMap((chat) => {
-      const target = findReferencedOwningConversation(window.localStorage, {
+      const target = findReferencedOwningConversation(getWorkspaceSnapshotStorage(window), {
         currentWorkspace: nativeWorkspaceIdentity,
         retainedWorkspaces,
         currentState: { projects, chats },
@@ -2296,7 +2295,7 @@ function App() {
 
   const recoverProjectIntoCurrentWorkspace = (project: EnsyncProject) => {
     if (!isNativeWorkspaceIdentity(nativeWorkspaceIdentity)) return false
-    const result = recoverFocusedProjectHistory(workspaceSnapshot, window.localStorage, {
+    const result = recoverFocusedProjectHistory(workspaceSnapshot, getWorkspaceSnapshotStorage(window), {
       project,
       currentWorkspace: nativeWorkspaceIdentity,
     })
@@ -2420,7 +2419,7 @@ function App() {
       } catch (error) {
         console.error('[ensync-workspace-refresh]', error)
       }
-      const target = findRetainedWorkspaceForProject(window.localStorage, {
+      const target = findRetainedWorkspaceForProject(getWorkspaceSnapshotStorage(window), {
         currentWorkspace: nativeWorkspaceIdentity,
         retainedWorkspaces,
         project,

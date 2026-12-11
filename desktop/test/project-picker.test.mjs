@@ -192,6 +192,7 @@ test('sandboxed preload exposes only fixed native bridge invocations', async () 
   const exposed = []
   const invocations = []
   const sends = []
+  const syncSends = []
   const pathLookups = []
   const listeners = new Map()
   const context = vm.createContext({
@@ -208,6 +209,10 @@ test('sandboxed preload exposes only fixed native bridge invocations', async () 
             return Promise.resolve({ status: 'cancelled' })
           },
           send: (...args) => sends.push(args),
+          sendSync: (...args) => {
+            syncSends.push(args)
+            return { ok: true }
+          },
           on: (channel, listener) => listeners.set(channel, listener),
           removeListener: (channel, listener) => {
             if (listeners.get(channel) === listener) listeners.delete(channel)
@@ -229,6 +234,7 @@ test('sandboxed preload exposes only fixed native bridge invocations', async () 
   assert.deepEqual(Object.keys(exposed[0].value), [
     'getPathForFile',
     'getWorkspaceIdentity',
+    'workspaceSnapshots',
     'publishActiveRuns',
     'matchesActiveRun',
     'claimActiveRun',
@@ -273,6 +279,20 @@ test('sandboxed preload exposes only fixed native bridge invocations', async () 
     'onUpdateState',
   ])
   assert.equal(Object.isFrozen(exposed[0].value), true)
+  // Workspace snapshots use fixed synchronous channels (durable at unload).
+  const snapshots = exposed[0].value.workspaceSnapshots
+  assert.equal(Object.isFrozen(snapshots), true)
+  assert.deepEqual(Object.keys(snapshots), ['list', 'read', 'write', 'archive'])
+  assert.deepEqual(snapshots.write('canonical', '{}', { onlyIfNewer: true, extra: 1 }), { ok: true })
+  snapshots.list()
+  snapshots.read('canonical')
+  snapshots.archive('canonical', '{}')
+  assert.deepEqual(JSON.parse(JSON.stringify(syncSends)), [
+    ['ensync:workspace-snapshot:write', { target: 'canonical', encoded: '{}', onlyIfNewer: true }],
+    ['ensync:workspace-snapshot:list'],
+    ['ensync:workspace-snapshot:read', 'canonical'],
+    ['ensync:workspace-snapshot:archive', { target: 'canonical', encoded: '{}' }],
+  ])
   const droppedFile = { name: 'dropped.png' }
   assert.equal(exposed[0].value.getPathForFile(droppedFile), '/Users/example/dropped.png')
   assert.deepEqual(pathLookups, [droppedFile])

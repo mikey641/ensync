@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import { readWorkspaceSnapshot } from './lib/workspacePersistence.mjs'
+import { getWorkspaceSnapshotStorage } from './lib/durableWorkspaceStorage.mjs'
 import { createWorkspaceSnapshotKeys } from './lib/workspacePersistence.mjs'
 import {
   getNativeWorkspaceIdentity,
@@ -97,7 +98,7 @@ export function readUIVisibility(storage?: Pick<Storage, 'getItem'>): UIVisibili
   if (typeof window === 'undefined' && !storage) return { ...DEFAULT_UI_VISIBILITY }
 
   try {
-    const source = storage ?? window.localStorage
+    const source = storage ?? getWorkspaceSnapshotStorage(window)
     const identity = getNativeWorkspaceIdentity()
     const keys = createWorkspaceSnapshotKeys((key) => workspaceStorageKey(key, identity))
     const workspaceVisibility = readWorkspaceSnapshot<{ uiVisibility?: unknown }>(source, { keys })?.state.uiVisibility

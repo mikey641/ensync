@@ -5,7 +5,9 @@ import {
   commitWorkspaceSnapshot,
   createWorkspaceSnapshotKeys,
   readWorkspaceSnapshot,
+  workspaceSnapshotRevision,
 } from './workspacePersistence.mjs'
+import { durableSnapshotTargetForKey } from './durableWorkspaceStorage.mjs'
 import { NATIVE_WORKSPACE_ID_PATTERN, isNativeWorkspaceIdentity } from './nativeWorkspaceIdentity.mjs'
 import { mergeRecoveredWorkspaceState } from './workspaceRecovery.mjs'
 
@@ -62,8 +64,11 @@ function entryBytes(key, value) {
   return (key.length + (typeof value === 'string' ? value.length : 0)) * 2
 }
 
+/** localStorage bytes only: durable (disk) slots do not count against the quota. */
 export function estimateStorageUsageBytes(storage) {
-  return allKeys(storage).reduce((total, key) => total + entryBytes(key, storage.getItem(key)), 0)
+  return allKeys(storage)
+    .filter((key) => !durableSnapshotTargetForKey(key))
+    .reduce((total, key) => total + entryBytes(key, storage.getItem(key)), 0)
 }
 
 function namespaceSnapshotKeys(id) {
@@ -103,8 +108,12 @@ export function listOrphanWorkspaces(storage, options = {}) {
     const id = NAMESPACE_PATTERN.exec(key)?.[1]?.toLowerCase()
     if (!id || !NATIVE_WORKSPACE_ID_PATTERN.test(id) || context.retainedIds.has(id)) continue
     const entry = byId.get(id) ?? { id, storageKeys: [], bytes: 0 }
-    entry.storageKeys.push(key)
-    entry.bytes += entryBytes(key, storage.getItem(key))
+    // `storageKeys` are the evictable localStorage keys; a disk-only orphan
+    // is still listed (its chats can be merged) but frees no quota.
+    if (!durableSnapshotTargetForKey(key)) {
+      entry.storageKeys.push(key)
+      entry.bytes += entryBytes(key, storage.getItem(key))
+    }
     byId.set(id, entry)
   }
   return [...byId.values()].map((entry) => {
@@ -239,6 +248,7 @@ function newestSlotCommittedAt(storage, orphan) {
 function evictionCandidates(storage, options) {
   const observedAt = typeof options.retainedObservedAt === 'string' ? options.retainedObservedAt : null
   return listOrphanWorkspaces(storage, options)
+    .filter((orphan) => orphan.storageKeys.length > 0)
     // A namespace written after this renderer last refreshed the shell roster
     // may belong to a window opened since; never treat it as abandoned.
     .filter((orphan) => {
@@ -249,6 +259,26 @@ function evictionCandidates(storage, options) {
     .sort((left, right) => (left.snapshot?.committedAt ?? '').localeCompare(right.snapshot?.committedAt ?? '')
       || right.bytes - left.bytes
       || left.id.localeCompare(right.id))
+}
+
+/**
+ * Chat data is never deleted without a copy. Before localStorage snapshot
+ * slots are removed, the durable store must already hold that revision (or a
+ * newer one), or the slot's bytes must be archived to disk and verified.
+ * Without a durable store only `copiedElsewhere` deletions are allowed.
+ */
+function ensureCopied(storage, orphan, keys, { copiedElsewhere = false } = {}) {
+  const snapshotSlots = new Set([orphan.snapshotKeys.primary, orphan.snapshotKeys.staging, orphan.snapshotKeys.backup])
+  const values = keys.filter((key) => snapshotSlots.has(key))
+    .map((key) => storage.getItem(key))
+    .filter((value) => value !== null && workspaceSnapshotRevision(value) !== null)
+  if (values.length === 0) return true
+  if (storage.durable !== true || typeof storage.archiveSnapshot !== 'function') return copiedElsewhere
+  const durableRevision = orphan.snapshotKeys.durable
+    ? workspaceSnapshotRevision(storage.getItem(orphan.snapshotKeys.durable)) ?? 0
+    : 0
+  return values.every((value) => workspaceSnapshotRevision(value) <= durableRevision
+    || storage.archiveSnapshot(orphan.id, value))
 }
 
 function removeKeys(storage, keys) {
@@ -277,6 +307,7 @@ export function reclaimOrphanWorkspaceStorage(storage, options = {}) {
     evictedKeys: [],
     evictedWorkspaceIds: [],
     discardedChats: 0,
+    skippedWithoutCopy: [],
     freedBytes: 0,
     satisfied: false,
   }
@@ -292,9 +323,10 @@ export function reclaimOrphanWorkspaceStorage(storage, options = {}) {
   for (const orphan of evictionCandidates(storage, options)) {
     if (!orphan.snapshot) continue
     const keep = orphan.snapshotKeys[orphan.snapshot.source]
-    for (const key of Object.values(orphan.snapshotKeys)) {
-      if (key !== keep && storage.getItem(key) !== null) redundant.push(key)
-    }
+    const slots = [orphan.snapshotKeys.primary, orphan.snapshotKeys.staging, orphan.snapshotKeys.backup]
+      .filter((key) => key !== keep && storage.getItem(key) !== null)
+    // Older slots of a window whose newest commit survives are lossless.
+    if (slots.length > 0 && ensureCopied(storage, orphan, slots, { copiedElsewhere: true })) redundant.push(...slots)
   }
   if (redundant.length > 0) {
     summary.freedBytes += removeKeys(storage, redundant)
@@ -305,6 +337,7 @@ export function reclaimOrphanWorkspaceStorage(storage, options = {}) {
   const preserved = preservedChatIds(storage, context, options.pendingState ?? null)
   const absorbed = evictionCandidates(storage, options)
     .filter((orphan) => uniqueChats(orphan, preserved).length === 0)
+    .filter((orphan) => ensureCopied(storage, orphan, orphan.storageKeys, { copiedElsewhere: true }))
   if (absorbed.length > 0) {
     for (const orphan of absorbed) {
       summary.freedBytes += removeKeys(storage, orphan.storageKeys)
@@ -316,6 +349,11 @@ export function reclaimOrphanWorkspaceStorage(storage, options = {}) {
 
   if (!options.allowLossy) return summary
   for (const orphan of evictionCandidates(storage, options)) {
+    // Last resort: only with a verified disk copy (durable slot or archive).
+    if (!ensureCopied(storage, orphan, orphan.storageKeys)) {
+      summary.skippedWithoutCopy.push(orphan.id)
+      continue
+    }
     const lost = uniqueChats(orphan, preserved)
     options.onDiscard?.(orphan, lost)
     summary.freedBytes += removeKeys(storage, orphan.storageKeys)
@@ -338,10 +376,18 @@ export function commitWorkspaceSnapshotReclaimingOrphans(storage, state, options
   const commitOptions = { keys: options.keys, ...(options.now ? { now: options.now } : {}) }
   let lastError = null
   let degraded = null
+  let fallbackCommit = null
   const attempt = () => {
     try {
       const commit = commitWorkspaceSnapshot(storage, state, commitOptions)
-      if (commit.source === 'primary') return commit
+      if (commit.source === 'durable') return commit
+      if (commit.source === 'primary' && !commit.durableError) return commit
+      if (commit.source === 'primary') {
+        // Disk failed but the localStorage fallback is complete; reclaiming
+        // quota cannot help the disk, so stop here and report it.
+        fallbackCommit = commit
+        return commit
+      }
       degraded = commit
       return null
     } catch (error) {
@@ -352,7 +398,7 @@ export function commitWorkspaceSnapshotReclaimingOrphans(storage, state, options
   }
 
   const first = attempt()
-  if (first) return { commit: first, degraded: false, reclaimed: null }
+  if (first) return { commit: first, degraded: Boolean(fallbackCommit), reclaimed: null }
 
   let committed = null
   const reclaimed = reclaimOrphanWorkspaceStorage(storage, {
@@ -364,7 +410,7 @@ export function commitWorkspaceSnapshotReclaimingOrphans(storage, state, options
       return Boolean(committed)
     },
   })
-  if (committed) return { commit: committed, degraded: false, reclaimed }
+  if (committed) return { commit: committed, degraded: Boolean(fallbackCommit), reclaimed }
   if (degraded) return { commit: degraded, degraded: true, reclaimed }
   const error = lastError ?? new Error('The workspace snapshot could not be written.')
   try { error.reclaimed = reclaimed } catch { /* frozen host error */ }
@@ -386,4 +432,33 @@ export function pruneOrphanWorkspaceStorage(storage, options = {}) {
     afterRound: () => estimateStorageUsageBytes(storage) <= quota * ratio,
   })
   return { pruned: reclaimed.evictedKeys.length > 0, usageBytes: estimateStorageUsageBytes(storage), reclaimed }
+}
+
+function reasonOf(error) {
+  return error instanceof Error ? error.message : String(error ?? 'unknown error')
+}
+
+/**
+ * The persistent in-window warning for a workspace commit outcome, or null
+ * when the commit is fully durable. `result` is the return value of
+ * commitWorkspaceSnapshotReclaimingOrphans; `error` is what it threw.
+ */
+export function workspacePersistenceWarning({ result = null, error = null } = {}) {
+  if (error) {
+    const disk = error?.durableError ? ` Saving to disk also failed (${reasonOf(error.durableError)}).` : ''
+    return isStorageQuotaError(error)
+      ? `Ensync cannot save this window: browser storage is full.${disk} Recent changes exist only in memory until this is fixed. Close unused Ensync windows, then retry.`
+      : `Ensync cannot save this window: ${reasonOf(error)}.${disk}`
+  }
+  const commit = result?.commit
+  if (!commit) return null
+  if (commit.durableError) {
+    return commit.source === 'primary'
+      ? `Ensync could not save this window to disk (${reasonOf(commit.durableError)}). It was saved to browser storage instead, which has limited space. Ensync keeps retrying the disk.`
+      : `Ensync could not save this window to disk (${reasonOf(commit.durableError)}), and browser storage is nearly full: only its recovery copy was written. Close unused Ensync windows; Ensync keeps retrying.`
+  }
+  if (result.degraded || commit.source === 'staging') {
+    return 'Local storage is nearly full. This window was saved only to its recovery copy. Close unused Ensync windows; Ensync will keep retrying.'
+  }
+  return null
 }

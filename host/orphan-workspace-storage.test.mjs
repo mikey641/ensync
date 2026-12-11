@@ -151,11 +151,12 @@ test('retained and current windows are never evicted, even when the commit still
 
   assert.throws(
     () => commitWorkspaceSnapshotReclaimingOrphans(storage, { chats: [] }, { ...OPTIONS, keys: keysFor(CURRENT.id) }),
-    (error) => isStorageQuotaError(error) && error.reclaimed.evictedWorkspaceIds.includes(ORPHAN_OLD),
+    // Without a disk copy the orphan's unique chats are not deleted either.
+    (error) => isStorageQuotaError(error) && error.reclaimed.skippedWithoutCopy.includes(ORPHAN_OLD),
   )
   assert.equal(storage.getItem(keysFor(RETAINED.id).primary), retainedBefore)
   assert.equal(storage.getItem(keysFor(CURRENT.id).primary), currentBefore)
-  assert.equal(listOrphanWorkspaces(storage, OPTIONS).length, 0)
+  assert.equal(listOrphanWorkspaces(storage, OPTIONS).length, 1)
 })
 
 test('an orphan written after the roster was observed is treated as a possibly new window', () => {
@@ -297,20 +298,17 @@ test('a new project window seeds from a staging-only snapshot of a closed window
   assert.deepEqual(result.state.chats.map((item) => item.id), ['a', 'b', 'c'])
 })
 
-test('as a last resort the oldest unique orphan is discarded and reported', () => {
+test('without a disk copy the last-resort round never discards unique chats', () => {
   const storage = createStorage()
   writeSnapshot(storage, ORPHAN_OLD, { projects: [OTHER_PROJECT], chats: [chat('old-unique', OTHER_PROJECT.id, 1, 30_000)] }, '2026-09-01T00:00:00.000Z')
-  writeSnapshot(storage, ORPHAN_NEW, { projects: [OTHER_PROJECT], chats: [chat('new-unique', OTHER_PROJECT.id, 1, 30_000)] }, '2026-11-01T00:00:00.000Z')
   const state = { projects: [PROJECT], chats: [chat('current', PROJECT.id, 1, 20_000)] }
-  capJustBelow(storage, state)
+  capJustBelow(storage, state, 1)
   const discarded = []
-  const result = commitWorkspaceSnapshotReclaimingOrphans(storage, state, {
+  assert.throws(() => commitWorkspaceSnapshotReclaimingOrphans(storage, state, {
     ...OPTIONS,
     keys: keysFor(CURRENT.id),
-    onDiscard: (orphan, chats) => discarded.push([orphan.id, chats.map((item) => item.id)]),
-  })
-  assert.equal(result.commit.source, 'primary')
-  assert.deepEqual(discarded, [[ORPHAN_OLD, ['old-unique']]])
-  assert.equal(result.reclaimed.discardedChats, 1)
-  assert.ok(readWorkspaceSnapshot(storage, { keys: keysFor(ORPHAN_NEW) }), 'only as much as needed is discarded')
+    onDiscard: (orphan) => discarded.push(orphan.id),
+  }), (error) => isStorageQuotaError(error) && error.reclaimed.skippedWithoutCopy.includes(ORPHAN_OLD))
+  assert.deepEqual(discarded, [])
+  assert.ok(readWorkspaceSnapshot(storage, { keys: keysFor(ORPHAN_OLD) }))
 })

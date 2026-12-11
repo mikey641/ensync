@@ -11,7 +11,7 @@ import { workspaceProjectHistoryScore } from './nativeWorkspaceRouting.mjs'
 
 // Staging and backup are complete checksummed commits too: a window that
 // could only write its staging slot (storage quota) must still be found.
-const ISOLATED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-staging|-backup)?$/i
+const ISOLATED_PRIMARY_PATTERN = /^ensync-native-workspace:([0-9a-f-]{36}):ensync-workspace-snapshot-v3(?:-staging|-backup|-durable)?$/i
 const MAX_STORED_WORKSPACES = 128
 const CANONICAL_SNAPSHOT_SLOTS = new Set(Object.values(createWorkspaceSnapshotKeys()))
 

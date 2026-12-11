@@ -10,6 +10,7 @@ import {
   workspaceStorageKey,
 } from './nativeWorkspaceIdentity.mjs'
 import { mergeRecoveredWorkspaceState } from './workspaceRecovery.mjs'
+import { getWorkspaceSnapshotStorage } from './durableWorkspaceStorage.mjs'
 
 function candidateSnapshot(encoded) {
   return readWorkspaceSnapshot({
@@ -38,7 +39,7 @@ export async function initializeNativeWorkspaceRecovery(target = globalThis, opt
   if (!recoveredSnapshot) throw new Error('The workspace recovery candidate failed checksum validation.')
 
   const keys = createWorkspaceSnapshotKeys((key) => workspaceStorageKey(key, identity))
-  const currentSnapshot = readWorkspaceSnapshot(target.localStorage, { keys })
+  const currentSnapshot = readWorkspaceSnapshot(getWorkspaceSnapshotStorage(target), { keys })
   const applied = Array.isArray(currentSnapshot?.state?.workspaceRecoveryIds)
     ? currentSnapshot.state.workspaceRecoveryIds
     : []
@@ -57,6 +58,6 @@ export async function initializeNativeWorkspaceRecovery(target = globalThis, opt
     ...result.state,
     workspaceRecoveryIds: [...new Set([...applied, candidate.id])],
   }
-  const commit = commitWorkspaceSnapshot(target.localStorage, compactWorkspaceSnapshot(state), { keys })
+  const commit = commitWorkspaceSnapshot(getWorkspaceSnapshotStorage(target), compactWorkspaceSnapshot(state), { keys })
   return { status: 'applied', summary: result.summary, commit }
 }

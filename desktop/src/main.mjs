@@ -22,6 +22,15 @@ import {
   PROJECT_FOLDER_PICKER_CHANNEL,
 } from './project-picker.mjs'
 import { createRendererCrashRecovery } from './crash-recovery.mjs'
+import {
+  createWorkspaceSnapshotIpcHandlers,
+  createWorkspaceSnapshotStore,
+  WORKSPACE_SNAPSHOT_ARCHIVE_CHANNEL,
+  WORKSPACE_SNAPSHOT_LIST_CHANNEL,
+  WORKSPACE_SNAPSHOT_READ_CHANNEL,
+  WORKSPACE_SNAPSHOT_WRITE_CHANNEL,
+  WORKSPACE_SNAPSHOTS_DIRECTORY,
+} from './workspace-snapshots.mjs'
 import { createResolvePathsHandler, WORKSPACE_RESOLVE_PATHS_CHANNEL } from './bare-path-resolution.mjs'
 import {
   createNativeIpcAuthorizer,
@@ -173,6 +182,18 @@ const queuedMessageHandoffs = createQueuedMessageHandoffHandlers({
   activeRuns: activeRunRoster,
   windowForWorkspace: (workspaceId) => nativeWindows.windowForWorkspace(workspaceId),
 })
+let workspaceSnapshotStore = null
+// Durable per-window workspace snapshots (synchronous IPC; see workspace-snapshots.mjs).
+const workspaceSnapshotIpc = createWorkspaceSnapshotIpcHandlers({
+  isAuthorized: isAuthorizedNativeEvent,
+  identityForWebContents: (webContents) => nativeWindows.workspaceForWebContents(webContents),
+  store: () => {
+    workspaceSnapshotStore ??= createWorkspaceSnapshotStore({
+      directory: join(app.getPath('userData'), WORKSPACE_SNAPSHOTS_DIRECTORY),
+    })
+    return workspaceSnapshotStore
+  },
+})
 const workspaceIdentityIpc = createWorkspaceIdentityIpcManager({
   ipcMain,
   isAuthorized: isAuthorizedNativeEvent,
@@ -305,6 +326,10 @@ function registerNativeBridge() {
   // the rest of the bridge so a later native feature cannot leave it missing.
   workspaceIdentityIpc.register()
   if (nativeBridgeRegistered) return
+  ipcMain.on(WORKSPACE_SNAPSHOT_LIST_CHANNEL, workspaceSnapshotIpc.list)
+  ipcMain.on(WORKSPACE_SNAPSHOT_READ_CHANNEL, workspaceSnapshotIpc.read)
+  ipcMain.on(WORKSPACE_SNAPSHOT_WRITE_CHANNEL, workspaceSnapshotIpc.write)
+  ipcMain.on(WORKSPACE_SNAPSHOT_ARCHIVE_CHANNEL, workspaceSnapshotIpc.archive)
   ipcMain.handle(ACTIVE_RUNS_PUBLISH_CHANNEL, (event, entries) => activeRunRoster.publish(event, entries))
   ipcMain.handle(ACTIVE_RUN_MATCH_CHANNEL, createActiveRunMatchHandler({
     isAuthorized: isAuthorizedNativeEvent,
@@ -508,6 +533,10 @@ function unregisterNativeBridge() {
   if (nativeWindows.size > 0) return false
   workspaceIdentityIpc.dispose()
   if (!nativeBridgeRegistered) return true
+  ipcMain.removeListener(WORKSPACE_SNAPSHOT_LIST_CHANNEL, workspaceSnapshotIpc.list)
+  ipcMain.removeListener(WORKSPACE_SNAPSHOT_READ_CHANNEL, workspaceSnapshotIpc.read)
+  ipcMain.removeListener(WORKSPACE_SNAPSHOT_WRITE_CHANNEL, workspaceSnapshotIpc.write)
+  ipcMain.removeListener(WORKSPACE_SNAPSHOT_ARCHIVE_CHANNEL, workspaceSnapshotIpc.archive)
   ipcMain.removeHandler(CHAT_FILE_PICKER_CHANNEL)
   ipcMain.removeHandler(PROJECT_FOLDER_PICKER_CHANNEL)
   ipcMain.removeHandler(TITLEBAR_APPEARANCE_CHANNEL)

@@ -17,6 +17,7 @@ export type OrphanReclaimSummary = {
   evictedKeys: string[]
   evictedWorkspaceIds: string[]
   discardedChats: number
+  skippedWithoutCopy: string[]
   freedBytes: number
   satisfied: boolean
 }
@@ -28,7 +29,7 @@ export function listOrphanWorkspaces(storage: Pick<Storage, 'length' | 'key' | '
   storageKeys: string[]
   bytes: number
   snapshotKeys: WorkspaceSnapshotKeys
-  snapshot: { state: Record<string, unknown>; revision: number; committedAt: string; source: 'primary' | 'staging' | 'backup' } | null
+  snapshot: { state: Record<string, unknown>; revision: number; committedAt: string; source: 'durable' | 'primary' | 'staging' | 'backup' } | null
 }>
 export function mergeOrphanWorkspaceChats<T extends object>(
   currentState: T,
@@ -47,7 +48,7 @@ export function commitWorkspaceSnapshotReclaimingOrphans<T extends object>(stora
   allowLossy?: boolean
   onDiscard?: (orphan: { id: string }, chats: Array<{ id: string; title?: string }>) => void
 }): {
-  commit: { revision: number; committedAt: string; source: 'primary' | 'staging' }
+  commit: { revision: number; committedAt: string; source: 'durable' | 'primary' | 'staging'; durableError?: unknown }
   degraded: boolean
   reclaimed: OrphanReclaimSummary | null
 }
@@ -56,3 +57,7 @@ export function pruneOrphanWorkspaceStorage(storage: StorageLike, options: Orpha
   quotaBytes?: number
   usageRatio?: number
 }): { pruned: boolean; usageBytes: number; reclaimed: OrphanReclaimSummary | null }
+export function workspacePersistenceWarning(outcome: {
+  result?: { commit: { source: string; durableError?: unknown }; degraded: boolean } | null
+  error?: unknown
+}): string | null

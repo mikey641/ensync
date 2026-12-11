@@ -39,6 +39,10 @@ const DEVICE_PREFERENCES_GET_CHANNEL = 'ensync:device-preferences:get'
 const COMPLETION_NOTIFICATION_PREFERENCES_SET_CHANNEL = 'ensync:device-preferences:set-completion-notifications'
 const SYNC_SERVICE_URL_SET_CHANNEL = 'ensync:device-preferences:set-sync-service-url'
 const TITLEBAR_APPEARANCE_CHANNEL = 'ensync:window:set-titlebar-appearance'
+const WORKSPACE_SNAPSHOT_LIST_CHANNEL = 'ensync:workspace-snapshot:list'
+const WORKSPACE_SNAPSHOT_READ_CHANNEL = 'ensync:workspace-snapshot:read'
+const WORKSPACE_SNAPSHOT_WRITE_CHANNEL = 'ensync:workspace-snapshot:write'
+const WORKSPACE_SNAPSHOT_ARCHIVE_CHANNEL = 'ensync:workspace-snapshot:archive'
 const CLOUDFLARE_TUNNEL_STATUS_CHANNEL = 'ensync:tunnel:status'
 const CLOUDFLARE_TUNNEL_SETUP_CHANNEL = 'ensync:tunnel:setup'
 const CLOUDFLARE_TUNNEL_START_CHANNEL = 'ensync:tunnel:start'
@@ -50,6 +54,18 @@ const CLOUDFLARE_TUNNEL_QUICK_STOP_CHANNEL = 'ensync:tunnel:quick-stop'
 contextBridge.exposeInMainWorld('ensyncDesktop', Object.freeze({
   getPathForFile: (file) => webUtils.getPathForFile(file),
   getWorkspaceIdentity: () => ipcRenderer.invoke(WORKSPACE_IDENTITY_CHANNEL),
+  // Synchronous on purpose: workspace commits also run from pagehide and
+  // beforeunload, and the main process fsyncs before it returns.
+  workspaceSnapshots: Object.freeze({
+    list: () => ipcRenderer.sendSync(WORKSPACE_SNAPSHOT_LIST_CHANNEL),
+    read: (target) => ipcRenderer.sendSync(WORKSPACE_SNAPSHOT_READ_CHANNEL, target),
+    write: (target, encoded, options) => ipcRenderer.sendSync(WORKSPACE_SNAPSHOT_WRITE_CHANNEL, {
+      target,
+      encoded,
+      onlyIfNewer: options?.onlyIfNewer === true,
+    }),
+    archive: (target, encoded) => ipcRenderer.sendSync(WORKSPACE_SNAPSHOT_ARCHIVE_CHANNEL, { target, encoded }),
+  }),
   publishActiveRuns: (entries) => ipcRenderer.invoke(ACTIVE_RUNS_PUBLISH_CHANNEL, entries),
   matchesActiveRun: (request) => ipcRenderer.invoke(ACTIVE_RUN_MATCH_CHANNEL, request),
   claimActiveRun: (request) => ipcRenderer.invoke(ACTIVE_RUN_CLAIM_CHANNEL, request),
