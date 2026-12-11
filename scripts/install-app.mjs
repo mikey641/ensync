@@ -21,10 +21,10 @@
  * bundle that is simply older than the UI beside it.
  */
 import { execFile as execFileCallback } from 'node:child_process'
-import { access, cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, cp, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { stageAgentWorktree } from './stage-agent-worktree.mjs'
 
@@ -65,20 +65,57 @@ async function exists(path) {
 export async function stageAsarSources({ repoRoot, stagingPath }) {
   const desktopRoot = join(repoRoot, 'desktop')
   const manifest = JSON.parse(await readFile(join(desktopRoot, 'package.json'), 'utf8'))
-  const files = manifest?.build?.files
-  if (!Array.isArray(files) || files.length === 0) {
+  const entries = manifest?.build?.files
+  if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('desktop/package.json has no build.files manifest; refusing to guess what app.asar should contain.')
   }
-  for (const relative of files) {
-    const source = join(desktopRoot, relative)
-    if (!(await exists(source))) {
-      throw new Error(`desktop/package.json build.files lists ${relative}, which does not exist; refusing to pack an incomplete app.asar.`)
+  const files = []
+  for (const entry of entries) {
+    for (const relative of await expandBuildFileEntry(desktopRoot, entry)) {
+      const source = join(desktopRoot, relative)
+      const destination = join(stagingPath, relative)
+      await mkdir(dirname(destination), { recursive: true })
+      await cp(source, destination, { recursive: true })
+      files.push(relative)
     }
-    const destination = join(stagingPath, relative)
-    await mkdir(dirname(destination), { recursive: true })
-    await cp(source, destination, { recursive: true })
   }
   return files
+}
+
+/**
+ * build.files entries are paths or a `dir/*.ext`-style wildcard in the last
+ * segment (e.g. `src/update/*.mjs`). Both must match something: silently
+ * packing a short bundle is how a missing preload method ships.
+ */
+async function expandBuildFileEntry(desktopRoot, entry) {
+  if (typeof entry !== 'string' || !entry || entry.startsWith('!')) {
+    throw new Error(`desktop/package.json build.files has an unsupported entry ${JSON.stringify(entry)}; refusing to guess what app.asar should contain.`)
+  }
+  const pattern = basename(entry)
+  if (!pattern.includes('*')) {
+    if (!(await exists(join(desktopRoot, entry)))) {
+      throw new Error(`desktop/package.json build.files lists ${entry}, which does not exist; refusing to pack an incomplete app.asar.`)
+    }
+    return [entry]
+  }
+  const directory = dirname(entry)
+  if (directory.includes('*')) {
+    throw new Error(`desktop/package.json build.files entry ${entry} uses a wildcard outside its last segment; refusing to guess what app.asar should contain.`)
+  }
+  const matcher = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`)
+  let names = []
+  try {
+    names = (await readdir(join(desktopRoot, directory), { withFileTypes: true }))
+      .filter((item) => item.isFile() && matcher.test(item.name))
+      .map((item) => item.name)
+      .sort()
+  } catch {
+    names = []
+  }
+  if (names.length === 0) {
+    throw new Error(`desktop/package.json build.files entry ${entry} matches no file; refusing to pack an incomplete app.asar.`)
+  }
+  return names.map((name) => (directory === '.' ? name : `${directory}/${name}`))
 }
 
 async function packAsar({ repoRoot, resources, log }) {

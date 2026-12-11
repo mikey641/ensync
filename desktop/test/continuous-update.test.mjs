@@ -269,8 +269,8 @@ test('a new main commit installs from its export and reopens Ensync only after t
 
   assert.deepEqual(result, { outcome: 'installed', relaunched: true, hostRetired: true })
   assert.deepEqual(calls.map(([name]) => name), [
-    'exportCommit', 'buildUi', 'performIncrementalUpdate', 'removeExport',
-    'killApp', 'waitForProcessExit', 'launchApp', 'saveLastSeenCommit',
+    'exportCommit', 'buildUi', 'performIncrementalUpdate',
+    'killApp', 'waitForProcessExit', 'launchApp', 'removeExport', 'saveLastSeenCommit',
   ])
   assert.deepEqual(calls.find(([name]) => name === 'exportCommit')[1], { commit: NEW_COMMIT, destination: '/tmp/ensync-export' })
   assert.deepEqual(calls.find(([name]) => name === 'buildUi')[1], { repoRoot: '/tmp/ensync-export' })

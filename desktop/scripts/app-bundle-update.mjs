@@ -18,6 +18,12 @@ import { join, dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import {
+  ASAR_BACKUP_DIRECTORY,
+  installAppAsar,
+  loadAsarModule,
+  prepareAppAsar,
+} from './app-asar-update.mjs'
 
 const execFile = promisify(execFileCallback)
 
@@ -25,6 +31,7 @@ export const APP_BUNDLE = '/Applications/Ensync.app'
 export const RESOURCES = join(APP_BUNDLE, 'Contents', 'Resources')
 export const HOST_DEST = join(RESOURCES, 'host')
 export const UI_DEST = join(RESOURCES, 'ui')
+export const APP_ASAR = join(RESOURCES, 'app.asar')
 export const LANDING_JOURNAL = join(homedir(), 'Library', 'Application Support', 'Ensync', 'landing-journal.json')
 export const HOST_JOB_JOURNAL = join(homedir(), 'Library', 'Application Support', 'Ensync', 'ensync-host-jobs-v1.json')
 export const HOST_DAEMON_DESCRIPTOR = join(homedir(), 'Library', 'Application Support', 'Ensync', 'ensync-host-daemon-v1.json')
@@ -419,9 +426,14 @@ export async function exportCommit({ repoRoot = REPO_ROOT, commit, destination }
 
 /**
  * Run one full incremental update cycle: rebuild UI, copy changed host and UI
- * files into the installed app bundle, optionally kill and relaunch.
+ * files and the Electron main process (app.asar) into the installed app
+ * bundle, optionally kill and relaunch.
  *
- * Returns { changed: string[], total: number, relaunched: boolean, deferred: boolean }.
+ * app.asar is packed and verified before any installed file moves, so a
+ * commit whose desktop/ sources cannot be packed changes nothing. Its swap
+ * keeps a backup (returned as `asarBackup`) for a rollback after relaunch.
+ *
+ * Returns { changed: string[], total: number, relaunched: boolean, deferred: boolean, asarBackup }.
  */
 export async function performIncrementalUpdate({
   rebuildUi = true,
@@ -434,6 +446,11 @@ export async function performIncrementalUpdate({
   uiDest = UI_DEST,
   repoRoot = REPO_ROOT,
   landingJournalPath = LANDING_JOURNAL,
+  updateAsar = true,
+  appAsar = join(dirname(hostDest), 'app.asar'),
+  infoPlist = join(appBundle, 'Contents', 'Info.plist'),
+  asarBackupDirectory = ASAR_BACKUP_DIRECTORY,
+  asarModuleRoot = DESKTOP_ROOT,
 } = {}) {
   if (!await pathExists(appBundle)) {
     throw new Error(`${appBundle} not found. Build and install the app first.`)
@@ -446,6 +463,14 @@ export async function performIncrementalUpdate({
 
   const changed = []
 
+  // A bundle without app.asar (or a tree without desktop/) is left alone.
+  let asar = null
+  let preparedAsar = null
+  if (updateAsar && await pathExists(appAsar) && await pathExists(join(repoRoot, 'desktop', 'package.json'))) {
+    asar = loadAsarModule(asarModuleRoot)
+    preparedAsar = await prepareAppAsar({ repoRoot, appAsar, asar })
+  }
+
   const hostChanged = await updateHostFiles({ src: hostSrc, dest: hostDest })
   changed.push(...hostChanged)
   if (hostSrc === HOST_SRC || repoRoot !== REPO_ROOT) {
@@ -457,17 +482,29 @@ export async function performIncrementalUpdate({
     changed.push(...uiChanged)
   }
 
+  let asarBackup = null
+  if (preparedAsar?.nextAsar) {
+    asarBackup = await installAppAsar({
+      prepared: preparedAsar,
+      appAsar,
+      infoPlist,
+      asar,
+      backupDirectory: asarBackupDirectory,
+    })
+    changed.push(...preparedAsar.changedFiles.map((file) => `app.asar::${file}`))
+  }
+
   let relaunched = false
   if (killAndRelaunch && changed.length > 0) {
     // Close the build-time race where landing begins after the first check.
     // Cached modules keep the current Host stable; it can retire once idle.
     if (await hasActiveLanding({ journalPath: landingJournalPath })) {
-      return { changed, total: changed.length, relaunched: false, deferred: true }
+      return { changed, total: changed.length, relaunched: false, deferred: true, asarBackup }
     }
     await killApp(appBundle)
     if (changed.includes('sync-service/server.mjs')) await stopBundledSyncService(appBundle)
     relaunched = await launchApp(appBundle)
   }
 
-  return { changed, total: changed.length, relaunched, deferred: false }
+  return { changed, total: changed.length, relaunched, deferred: false, asarBackup }
 }

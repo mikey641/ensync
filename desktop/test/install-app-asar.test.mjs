@@ -67,3 +67,36 @@ test('stageAsarSources rejects a desktop package.json without an asar file manif
 
   await assert.rejects(() => stageAsarSources({ repoRoot, stagingPath }), /build\.files/)
 })
+
+test('stageAsarSources expands a last-segment wildcard like src/update/*.mjs', async (context) => {
+  const repoRoot = await fixtureRepo(context, {
+    'src/main.mjs': 'export const main = true\n',
+    'src/update/a.mjs': 'export const a = 1\n',
+    'src/update/b.mjs': 'export const b = 2\n',
+    'src/update/notes.md': 'not packed\n',
+  }, ['src/main.mjs', 'src/update/*.mjs', 'package.json'])
+  const stagingPath = await mkdtemp(join(tmpdir(), 'ensync-asar-staging-'))
+  context.after(() => rm(stagingPath, { recursive: true, force: true }))
+
+  const staged = await stageAsarSources({ repoRoot, stagingPath })
+  assert.deepEqual(staged.sort(), ['package.json', 'src/main.mjs', 'src/update/a.mjs', 'src/update/b.mjs'])
+  await assert.rejects(() => readFile(join(stagingPath, 'src', 'update', 'notes.md'), 'utf8'))
+})
+
+test('stageAsarSources refuses a wildcard that matches nothing', async (context) => {
+  const repoRoot = await fixtureRepo(context, {
+    'src/main.mjs': 'export const main = true\n',
+  }, ['src/main.mjs', 'src/update/*.mjs', 'package.json'])
+  const stagingPath = await mkdtemp(join(tmpdir(), 'ensync-asar-staging-'))
+  context.after(() => rm(stagingPath, { recursive: true, force: true }))
+  await assert.rejects(() => stageAsarSources({ repoRoot, stagingPath }), /matches no file/)
+})
+
+test('the real desktop manifest stages every packaged module, including the preload bridge', async (context) => {
+  const stagingPath = await mkdtemp(join(tmpdir(), 'ensync-asar-staging-'))
+  context.after(() => rm(stagingPath, { recursive: true, force: true }))
+  const staged = await stageAsarSources({ repoRoot: join(import.meta.dirname, '..', '..'), stagingPath })
+  for (const file of ['package.json', 'src/main.mjs', 'src/preload.cjs', 'src/workspace-snapshots.mjs', 'src/update/update-manager.mjs']) {
+    assert.ok(staged.includes(file), file)
+  }
+})
