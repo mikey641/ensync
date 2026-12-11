@@ -615,3 +615,35 @@ test('a timed-out list is retried once; other failures and a second timeout are 
   await assert.rejects(broken.client.list('/repo'), /boom/)
   assert.equal(broken.calls.length, 1)
 })
+
+test('create resolves the new worktree from Git metadata without the full agent-worktree listing', async () => {
+  const { execFile: execFileCallback } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const git = (cwd, ...args) => promisify(execFileCallback)('git', ['-C', cwd, ...args])
+  const root = await mkdtemp(join(tmpdir(), 'ensync-fast-worktree-'))
+  try {
+    const repo = join(root, 'repo')
+    await mkdir(repo)
+    await git(repo, 'init', '-q', '-b', 'main')
+    await git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base')
+    const calls = []
+    const client = new AgentWorktreeClient({
+      executable: '/tools/wt',
+      storagePath: join(root, 'state'),
+      prepareRuntime: async () => {},
+      env: { PATH: process.env.PATH, GIT_DIR: '/nonexistent' },
+      run: async (_executable, args) => {
+        calls.push(args)
+        if (args[0] === 'new') await git(repo, 'worktree', 'add', '-q', '-b', args.at(-1), join(root, 'wt-chat-9'))
+        if (args[0] === 'ls') throw new Error('the full listing must not run')
+        return { stdout: '', stderr: '' }
+      },
+    })
+    const created = await client.create({ repositoryPath: repo, branch: 'ensync/chat-9', base: 'main' })
+    assert.equal(created.branch, 'ensync/chat-9')
+    assert.match(created.path, /wt-chat-9$/)
+    assert.deepEqual(calls.map((args) => args[0]), ['new'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

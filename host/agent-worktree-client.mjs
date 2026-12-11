@@ -492,14 +492,44 @@ export class AgentWorktreeClient {
       () => this.#assertSafeConfiguration(repositoryPath),
       input.signal,
     )
-    const listed = await this.list(repositoryPath, { signal: input.signal })
-    const created = Array.isArray(listed?.worktrees)
-      ? listed.worktrees.find((worktree) => worktree?.branch === branch)
-      : null
+    // `wt ls` runs `git status` and `git diff` in every worktree of the
+    // repository, so its cost grows with every chat ever made (580 worktrees
+    // took ~90 s and timed chat starts out). Git's own worktree list is a
+    // metadata read that stays fast at any size; the full listing is only a
+    // fallback when Git cannot answer.
+    const created = await this.#worktreeForBranch(repositoryPath, branch, input.signal)
+      ?? await this.list(repositoryPath, { signal: input.signal }).then((listed) => (
+        Array.isArray(listed?.worktrees)
+          ? listed.worktrees.find((worktree) => worktree?.branch === branch)
+          : null
+      ))
     if (!created || typeof created.path !== 'string') {
       throw new AgentWorktreeCommandError('create', `agent-worktree created ${branch} but did not report its path.`)
     }
     return created
+  }
+
+  /** Path of the worktree checked out on `branch`, from Git's metadata only; null when Git cannot say. */
+  async #worktreeForBranch(repositoryPath, branch, signal) {
+    try {
+      const { stdout } = await execFile('git', ['-C', repositoryPath, 'worktree', 'list', '--porcelain'], {
+        timeout: 30_000,
+        maxBuffer: 16 * 1024 * 1024,
+        signal,
+        // Inherited GIT_* (config injection, GIT_DIR) must not steer this read.
+        env: { ...Object.fromEntries(Object.entries(this.environment).filter(([key]) => !key.startsWith('GIT_'))), GIT_OPTIONAL_LOCKS: '0' },
+      })
+      let path = null
+      for (const line of stdout.split('\n')) {
+        if (line.startsWith('worktree ')) path = line.slice('worktree '.length)
+        else if (line === `branch refs/heads/${branch}` && path) return { branch, path }
+        else if (line === '') path = null
+      }
+      return null
+    } catch {
+      if (signal?.aborted) throw signal.reason ?? new Error('agent-worktree was stopped before completing.')
+      return null
+    }
   }
 
   async status(worktreePath, options = {}) {
