@@ -836,6 +836,7 @@ export function createEnsyncHost(options = {}) {
     log: (message) => console.error('[ensync-phone-sync]', message),
   })
   const daemonLeases = options.daemonLeaseService ?? null
+  const hostLifecycle = options.hostLifecycle ?? null
   const systemSpeech = options.systemSpeechService ?? new SystemSpeechService()
   const authToken = typeof options.authToken === 'string' && options.authToken.length >= 32
     ? options.authToken
@@ -906,7 +907,12 @@ export function createEnsyncHost(options = {}) {
             deliveryLandingSubstates: true,
             nativeSpeechNotifications: true,
             scheduledTask: scheduledTask.status(),
+            retireIfIdle: typeof hostLifecycle?.retireIfIdle === 'function',
           },
+          // The code this process loaded and whether newer host code is
+          // installed, so the window and the updater can see a stale Host.
+          code: await hostCodeHealth(hostLifecycle),
+          work: hostWorkHealth(hostLifecycle),
           now: new Date().toISOString(),
         }, origin)
       }
@@ -940,6 +946,15 @@ export function createEnsyncHost(options = {}) {
           cwd: url.searchParams.get('cwd'),
         })
         return sendJson(response, 200, plan, origin)
+      }
+
+      // Bearer-authenticated like the lease routes. The Host decides
+      // atomically whether it is idle; a busy or current Host stays up.
+      if (request.method === 'POST' && url.pathname === '/api/daemon/retire-if-idle'
+        && typeof hostLifecycle?.retireIfIdle === 'function') {
+        const body = await readJsonBody(request)
+        const result = await hostLifecycle.retireIfIdle({ instanceId: body?.instanceId })
+        return sendJson(response, result?.retired ? 202 : 409, result ?? { retired: false }, origin)
       }
 
       if (request.method === 'POST' && url.pathname === '/api/daemon/claim' && daemonLeases) {
@@ -1899,6 +1914,25 @@ export function createEnsyncHost(options = {}) {
     conversationReplies,
   }
   return server
+}
+
+async function hostCodeHealth(lifecycle) {
+  if (typeof lifecycle?.codeStatus !== 'function') return null
+  try {
+    return await lifecycle.codeStatus()
+  } catch {
+    return null
+  }
+}
+
+function hostWorkHealth(lifecycle) {
+  if (typeof lifecycle?.workBusy !== 'function') return null
+  try {
+    const busy = lifecycle.workBusy()
+    return Array.isArray(busy) ? { busy: busy.length > 0, reasons: busy } : null
+  } catch {
+    return null
+  }
 }
 
 export function startEnsyncHost(options = {}) {

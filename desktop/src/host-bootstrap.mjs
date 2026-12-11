@@ -66,8 +66,11 @@ await access(hostEntry)
 
 const [{ startEnsyncHost }, {
   combineRuntimeStamps,
+  createHostCodeStatus,
   DaemonLeaseService,
   hostSourceStamp,
+  hostWorkBusyReasons,
+  readHostCodeCommit,
   shouldKeepDaemonAlive,
   shouldRetireForStaleSource,
 }] = await Promise.all([
@@ -103,6 +106,14 @@ async function syncConfigStamp() {
 const loadedSourceStamp = detachedMode ? await hostSourceStamp(hostDirectory) : null
 const loadedRuntimeStamp = combineRuntimeStamps(loadedSourceStamp, await syncConfigStamp())
 
+// The code version this process runs, reported on /api/health so the window
+// and the continuous updater can tell when newer host code is installed.
+const hostCodeStatus = createHostCodeStatus({
+  hostDirectory,
+  loadedStamp: loadedSourceStamp ?? await hostSourceStamp(hostDirectory),
+  loadedCommit: await readHostCodeCommit(hostDirectory),
+})
+
 const daemonLeaseService = detachedMode ? new DaemonLeaseService() : null
 const instanceId = randomUUID()
 const server = startEnsyncHost({
@@ -121,6 +132,11 @@ const server = startEnsyncHost({
   // the account credential in the OS keychain / DPAPI, so a linked phone keeps
   // working after Ensync restarts.
   phoneSyncStatePath: phoneSyncStateFile || undefined,
+  hostLifecycle: {
+    codeStatus: () => hostCodeStatus(),
+    workBusy: () => workBusyReasons(),
+    retireIfIdle: detachedMode ? (request) => retireIfIdleAndStale(request) : null,
+  },
 })
 
 async function writeDescriptor(port) {
@@ -201,6 +217,40 @@ function daemonBusy() {
     daemonLeaseService.activeCount(),
     server.ensyncServices.chatJobs.hasRunningJobs(),
   )
+}
+
+function workBusyReasons() {
+  const services = server.ensyncServices
+  return hostWorkBusyReasons({
+    chatJobsRunning: services.chatJobs.hasRunningJobs(),
+    landingActive: services.landingCoordinator?.hasActiveWork?.() === true,
+    deliveryActive: services.deliveryCoordinator?.hasActiveWork?.() === true,
+    scheduledActive: services.scheduledTask?.hasActiveWork?.() === true,
+    brokerActiveJobs: services.syncBrokerHost?.status?.().activeJobs ?? 0,
+  })
+}
+
+/**
+ * The continuous updater asks a Host running older code to step aside once no
+ * chat job, landing, delivery, scheduled task or brokered phone job is active,
+ * even while a window holds a lease: the window reconnects to a respawned Host.
+ * The busy check runs synchronously right before stop() marks the job service
+ * as shutting down, so no job can be admitted in between.
+ */
+async function retireIfIdleAndStale({ instanceId: expected } = {}) {
+  if (expected !== instanceId) return { retired: false, reason: 'instance_mismatch' }
+  if (stopping) return { retired: true, reason: 'already_stopping' }
+  const code = await hostCodeStatus({ fresh: true })
+  if (!code.stale) return { retired: false, reason: 'current', code }
+  const busy = workBusyReasons()
+  if (busy.length > 0) return { retired: false, reason: 'busy', busy, code }
+  if (stopping) return { retired: true, reason: 'already_stopping' }
+  if (process.stderr.writable) {
+    process.stderr.write('[ensync-host] retiring on request: newer host code is installed and no work is active\n')
+  }
+  // Let the HTTP response go out before the server closes.
+  void stop(0)
+  return { retired: true, reason: 'stale_code', code }
 }
 
 // Retiring is checked while idle instead of waiting out the idle timeout, so a

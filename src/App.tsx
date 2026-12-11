@@ -65,6 +65,7 @@ import { SplitWorkspace, type SplitWorkspaceLayout } from './components/SplitWor
 import { ChatContextHeader } from './components/ChatContextHeader'
 import { MessageContent } from './components/MessageContent'
 import { isLongMessageContent } from './lib/messageContent.mjs'
+import { hostCodeNotice } from './lib/hostCodeNotice.mjs'
 import {
   deliveryPromptContext,
   productionNotificationsNeedingAlert,
@@ -1254,6 +1255,28 @@ function App() {
   // window run for hours without persisting anything. Every outcome now drives
   // a visible warning that stays until a full commit succeeds again.
   const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null)
+  const [staleHostNotice, setStaleHostNotice] = useState<string | null>(null)
+  // A Host that started before newer host code was installed keeps running the
+  // old modules until the continuous updater restarts it once idle. Say so,
+  // instead of letting features the old Host lacks fail silently.
+  useEffect(() => {
+    if (!hostOnline) {
+      setStaleHostNotice(null)
+      return
+    }
+    let cancelled = false
+    const check = () => {
+      ensyncHost.health()
+        .then((health) => { if (!cancelled) setStaleHostNotice(hostCodeNotice(health)) })
+        .catch(() => { if (!cancelled) setStaleHostNotice(null) })
+    }
+    check()
+    const timer = window.setInterval(check, 30_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [hostOnline])
   const orphanPruneDoneRef = useRef(false)
   const commitWorkspace = useCallback((overrides?: Partial<StoredState>) => {
     const report = (message: string | null) => queueMicrotask(() => setPersistenceWarning(message))
@@ -5041,6 +5064,12 @@ function App() {
           <span><CircleHelp size={17} /></span>
           <div><strong>This window is not being saved</strong><p>{persistenceWarning}</p></div>
           <button type="button" className="button button--primary" onClick={() => { commitWorkspace() }}>Retry save</button>
+        </div>
+      )}
+      {staleHostNotice && !persistenceWarning && (
+        <div className="agent-update-reminder host-code-notice" role="status">
+          <span><CircleHelp size={17} /></span>
+          <div><strong>Ensync Host restart pending</strong><p>{staleHostNotice}</p></div>
         </div>
       )}
       {!agentUpdateReminderDue && agentUpdateNotice && !settingsOpen && !wizardOpen && (

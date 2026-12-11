@@ -18,6 +18,7 @@ import { join, dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { writeHostCodeVersion } from './host-code-refresh.mjs'
 import {
   ASAR_BACKUP_DIRECTORY,
   installAppAsar,
@@ -451,6 +452,7 @@ export async function performIncrementalUpdate({
   infoPlist = join(appBundle, 'Contents', 'Info.plist'),
   asarBackupDirectory = ASAR_BACKUP_DIRECTORY,
   asarModuleRoot = DESKTOP_ROOT,
+  sourceCommit = null,
 } = {}) {
   if (!await pathExists(appBundle)) {
     throw new Error(`${appBundle} not found. Build and install the app first.`)
@@ -473,6 +475,10 @@ export async function performIncrementalUpdate({
 
   const hostChanged = await updateHostFiles({ src: hostSrc, dest: hostDest })
   changed.push(...hostChanged)
+  if (hostChanged.length > 0 && sourceCommit) {
+    // Not an .mjs file, so it never changes the Host's own code stamp.
+    await writeHostCodeVersion({ hostDest, commit: sourceCommit }).catch(() => {})
+  }
   if (hostSrc === HOST_SRC || repoRoot !== REPO_ROOT) {
     changed.push(...await updateRuntimeFiles({ repoRoot, resources: dirname(hostDest) }))
   }

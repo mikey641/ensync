@@ -51,6 +51,7 @@ import { rollbackAppAsar, verifyAppLaunch } from './app-asar-update.mjs'
 import {
   APP_ASAR,
   APP_BUNDLE,
+  HOST_DEST,
   DESKTOP_ROOT,
   brokerKeepsHostBusy,
   buildUi,
@@ -67,6 +68,11 @@ import {
   stopBundledSyncService,
   waitForProcessExit,
 } from './app-bundle-update.mjs'
+import {
+  hostRefreshDefaults,
+  newestHostCodeMtimeMs,
+  refreshStaleHost,
+} from './host-code-refresh.mjs'
 
 const DEFAULT_INTERVAL_MS = 15_000
 const STATE_FILE = join(homedir(), '.ensync', 'continuous-update-state.json')
@@ -87,6 +93,7 @@ const UPDATER_CODE_FILES = [
   SCRIPT_PATH,
   join(DESKTOP_ROOT, 'scripts', 'app-bundle-update.mjs'),
   join(DESKTOP_ROOT, 'scripts', 'app-asar-update.mjs'),
+  join(DESKTOP_ROOT, 'scripts', 'host-code-refresh.mjs'),
   join(DESKTOP_ROOT, '..', 'scripts', 'install-app.mjs'),
 ]
 
@@ -192,7 +199,19 @@ export const defaultUpdateDependencies = Object.freeze({
   killApp: () => killApp(),
   stopBundledSyncService: () => stopBundledSyncService(),
   launchApp: () => launchApp(),
+  ...hostRefreshDefaults,
+  newestHostCodeMtimeMs: () => newestHostCodeMtimeMs({ hostDest: HOST_DEST }),
 })
+
+/**
+ * Replaces a Host that runs older code than is installed once it is idle, even
+ * with Ensync open. Runs on every poll; `state` carries the wait across polls.
+ */
+export async function refreshStaleHostCheck(state = {}, overrides = {}) {
+  const deps = { ...defaultUpdateDependencies, ...overrides }
+  if (!await deps.pathExists(deps.appBundle)) return { status: 'skipped' }
+  return refreshStaleHost(deps, state)
+}
 
 async function hostBusyReason(deps) {
   if (await deps.hasActiveLanding()) return 'an automatic landing is active'
@@ -273,6 +292,8 @@ export async function installExportedCommit({ commit, source, hostOnly = false, 
     hostSrc: join(source, 'host'),
     distSrc: join(source, 'dist'),
     repoRoot: source,
+    // Lets the Host report which commit is installed beside the code it runs.
+    sourceCommit: commit,
   })
 
   if (update.deferred) return { outcome: 'deferred', reason: 'an automatic landing is active' }
@@ -282,6 +303,7 @@ export async function installExportedCommit({ commit, source, hostOnly = false, 
   }
   for (const file of update.changed) deps.log(`  updated ${file}`)
   deps.log(`${update.total} file(s) updated.`)
+  const hostCodeChanged = update.changed.some((file) => file.startsWith('host/') || file === 'desktop-host-bootstrap.mjs')
 
   if (!await deps.isAppShellRunning()) {
     // No window holds a lease, so an idle Host retires by itself and the next
@@ -292,9 +314,7 @@ export async function installExportedCommit({ commit, source, hostOnly = false, 
 
   // The app reconnects to any Host still running, so the old Host must be gone
   // before Ensync reopens or the new UI would talk to the old Host code.
-  const host = update.changed.some((file) => file.startsWith('host/') || file === 'desktop-host-bootstrap.mjs')
-    ? await deps.readHostDescriptor()
-    : null
+  const host = hostCodeChanged ? await deps.readHostDescriptor() : null
   await deps.killApp()
   if (update.changed.includes('sync-service/server.mjs')) await deps.stopBundledSyncService?.()
   let hostRetired = null
@@ -302,7 +322,7 @@ export async function installExportedCommit({ commit, source, hostOnly = false, 
     hostRetired = await deps.waitForProcessExit(host.pid, { timeoutMs: deps.hostRetireTimeoutMs })
     deps.log(hostRetired
       ? 'The previous Ensync Host retired.'
-      : 'The Ensync Host stayed busy, so it keeps its previous code until it is idle with Ensync closed.')
+      : 'The Ensync Host stayed up; it is restarted on the new code as soon as it has no work.')
   }
   const relaunched = await deps.launchApp()
   deps.log(relaunched ? `Relaunched ${deps.appBundle}.` : `Could not relaunch ${deps.appBundle}.`)
@@ -419,10 +439,12 @@ async function main() {
 
   if (once) {
     await runContinuousUpdateCheck({ hostOnly })
+    await refreshStaleHostCheck({})
     return
   }
 
   const startedWith = await updaterCodeFingerprint()
+  const hostRefreshState = {}
   let checking = false
   const interval = setInterval(async () => {
     if (checking) return
@@ -435,6 +457,7 @@ async function main() {
         process.exit(0)
       }
       await runContinuousUpdateCheck({ hostOnly })
+      await refreshStaleHostCheck(hostRefreshState)
     } catch (error) {
       log(`Check failed: ${errorMessage(error)}`)
     } finally {

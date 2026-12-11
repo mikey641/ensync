@@ -1,3 +1,4 @@
+import type { HostCodeHealth } from './hostCodeNotice.mjs'
 import {
   MalformedNdjsonEventError,
   readNdjsonStream,
@@ -194,7 +195,12 @@ export type EnsyncHostHealth = {
     deliveryPromptIdentity?: boolean
     deliveryLandingSubstates?: boolean
     nativeSpeechNotifications?: boolean
+    retireIfIdle?: boolean
   }
+  /** The host code this process loaded, and whether newer code is installed. */
+  code?: HostCodeHealth['code']
+  /** Work that keeps a stale Host from restarting. */
+  work?: HostCodeHealth['work']
   now: string
 }
 
