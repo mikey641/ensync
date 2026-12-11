@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { createWorktreeJanitor } from './worktree-janitor.mjs'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -364,6 +365,12 @@ export function createEnsyncHost(options = {}) {
     ?? (options.chatJobJournalPath ? dirname(options.chatJobJournalPath) : join(homedir(), '.ensync', 'landing-v1'))
   const landingJournal = options.landingJournal ?? new LandingJournal({
     filePath: options.landingJournalPath ?? join(landingStateRoot, 'landing-journal.json'),
+  })
+  // Hourly, retires conversation worktrees whose work landed and that were
+  // idle for 12 h; started only by startEnsyncHost (the real Host).
+  const worktreeJanitor = options.worktreeJanitor ?? createWorktreeJanitor({
+    isolation: projectIsolation,
+    journal: landingJournal,
   })
   let chats
   let deliveryCoordinator = null
@@ -1897,6 +1904,7 @@ export function createEnsyncHost(options = {}) {
     void telegram.stopPolling?.()
     void syncBrokerHost.stop?.()
     conversationReplies.stop?.()
+    worktreeJanitor.stop?.()
   })
   server.ensyncServices = {
     accountSync,
@@ -1909,6 +1917,7 @@ export function createEnsyncHost(options = {}) {
     projectIsolation,
     scheduledTask,
     systemSpeech,
+    worktreeJanitor,
     syncBrokerHost,
     phoneSync,
     conversationReplies,
@@ -1952,6 +1961,7 @@ export function startEnsyncHost(options = {}) {
     server.ensyncServices?.mcpRegistry?.startupSync?.().catch((error) => {
       console.error('Ensync MCP sync failed:', error instanceof Error ? error.message : error)
     })
+    server.ensyncServices?.worktreeJanitor?.start?.()
     server.ensyncServices?.scheduledTask?.start?.().catch((error) => {
       console.error('Ensync scheduled task failed to start:', error instanceof Error ? error.message : error)
     })

@@ -559,6 +559,185 @@ export class ProjectIsolationService {
     }
   }
 
+  async #restoreWorkspace(repository, branch) {
+    if (!repository.branch) {
+      throw new ProjectIsolationError(
+        'project_baseline_unavailable',
+        'The shared checkout is detached. Check out the branch Ensync should land into before continuing this chat.',
+        409,
+      )
+    }
+    // Branches from older Ensync builds may lack the durable target record;
+    // without it the restored worktree would adopt agent-worktree's helper base.
+    const savedTarget = await this.#git(['config', '--get', `branch.${branch}.ensyncTargetBranch`], {
+      cwd: repository.repositoryPath,
+      allowFailure: true,
+    })
+    if (savedTarget.exitCode !== 0 || !firstLine(savedTarget.stdout)) {
+      const mergeBase = await this.#git(['merge-base', `refs/heads/${branch}`, repository.head], {
+        cwd: repository.repositoryPath,
+        code: 'managed_worktree_restore_failed',
+        message: `Ensync could not relate ${branch} to ${repository.branch}, so it did not restore that conversation.`,
+      })
+      await this.#git(['config', `branch.${branch}.ensyncTargetBranch`, repository.branch], {
+        cwd: repository.repositoryPath,
+      })
+      await this.#git(['config', `branch.${branch}.ensyncTargetBaseSha`, firstLine(mergeBase.stdout)], {
+        cwd: repository.repositoryPath,
+      })
+    }
+    const base = await this.#immutableBaseBranch(repository.repositoryPath, repository.head)
+    let restored
+    try {
+      // agent-worktree checks an existing branch out at its managed path
+      // instead of creating a new one; `--base` only has to name a branch.
+      restored = await (await this.#clientForRun()).create({
+        repositoryPath: repository.repositoryPath,
+        branch,
+        base,
+        signal: this.#signal(),
+      })
+    } catch (error) {
+      throwIfCancelled(this.#signal())
+      throw new ProjectIsolationError(
+        'managed_worktree_restore_failed',
+        error instanceof Error
+          ? `agent-worktree could not restore the worktree for ${branch}: ${error.message}`
+          : `agent-worktree could not restore the worktree for ${branch}.`,
+        409,
+      )
+    }
+    return canonicalDirectory(
+      restored?.path,
+      'managed_worktree_restore_failed',
+      `agent-worktree did not restore a usable worktree for ${branch}.`,
+    )
+  }
+
+  /**
+   * Removes a conversation's worktree once everything on its branch has
+   * landed: the branch tip is contained in its target branch, the worktree is
+   * clean, nothing is merging, no job holds the conversation and no landing
+   * for the branch is still pending. The branch (and its target metadata) is
+   * kept, so the next message restores the worktree at the same path.
+   *
+   * Returns `{ removed, reason }`; never forces a removal.
+   */
+  async retireLandedWorkspace({ repositoryPath, branch, targetBranch = null, landingPending = null } = {}) {
+    if (typeof branch !== 'string' || !/^ensync\/chat-[a-f0-9]{24}$/.test(branch)) {
+      return { removed: false, reason: 'not_a_conversation_branch' }
+    }
+    let repository
+    try {
+      repository = await this.#repository(await canonicalDirectory(repositoryPath, 'invalid_project', ''))
+    } catch {
+      return { removed: false, reason: 'repository_unavailable' }
+    }
+    return this.#withRepositoryPreparation(repository.commonGitDirectory, async () => {
+      const verdict = await this.#landedWorkspaceVerdict(repository, branch, targetBranch, landingPending)
+      if (!verdict.retirable) return { removed: false, reason: verdict.reason }
+      const removal = await this.#git(['worktree', 'remove', verdict.worktreePath], {
+        cwd: repository.repositoryPath,
+        allowFailure: true,
+      })
+      if (removal.exitCode !== 0) return { removed: false, reason: 'remove_refused' }
+      return { removed: true, reason: 'landed', worktreePath: verdict.worktreePath }
+    })
+  }
+
+  /**
+   * Sweeps one repository: retires every conversation worktree whose work has
+   * landed and whose branch has had no new commit for `idleMs`, so a chat in
+   * active use keeps its worktree (and its installed dependencies) between
+   * messages. Returns one entry per conversation worktree considered.
+   */
+  async retireLandedWorkspaces({ repositoryPath, idleMs = 12 * 60 * 60_000, landingPending = null } = {}) {
+    let repository
+    try {
+      repository = await this.#repository(await canonicalDirectory(repositoryPath, 'invalid_project', ''))
+    } catch {
+      return []
+    }
+    const list = await this.#git(['worktree', 'list', '--porcelain'], { cwd: repository.repositoryPath, allowFailure: true })
+    if (list.exitCode !== 0) return []
+    const branches = parseWorktrees(list.stdout)
+      .map((worktree) => (worktree.branch ?? '').replace(/^refs\/heads\//, ''))
+      .filter((branch) => /^ensync\/chat-[a-f0-9]{24}$/.test(branch))
+    const results = []
+    for (const branch of branches) {
+      const lastCommit = await this.#git(['log', '-1', '--format=%ct', `refs/heads/${branch}`], {
+        cwd: repository.repositoryPath,
+        allowFailure: true,
+      })
+      const lastCommitMs = Number(firstLine(lastCommit.stdout)) * 1_000
+      if (Number.isFinite(lastCommitMs) && this.#now() - lastCommitMs < idleMs) {
+        results.push({ branch, removed: false, reason: 'recently_active' })
+        continue
+      }
+      results.push({ branch, ...await this.retireLandedWorkspace({ repositoryPath: repository.repositoryPath, branch, landingPending }) })
+    }
+    return results
+  }
+
+  /** The same checks as retireLandedWorkspace, without removing anything. */
+  async describeLandedWorkspace({ repositoryPath, branch, targetBranch = null, landingPending = null } = {}) {
+    const repository = await this.#repository(await canonicalDirectory(repositoryPath, 'invalid_project', ''))
+    return this.#landedWorkspaceVerdict(repository, branch, targetBranch, landingPending)
+  }
+
+  async #landedWorkspaceVerdict(repository, branch, requestedTarget, landingPending) {
+    const conversationDigest = branch.slice('ensync/chat-'.length)
+    if (this.#active.has(`${repository.commonGitDirectory}\0${conversationDigest}`)) {
+      return { retirable: false, reason: 'job_running' }
+    }
+    const list = await this.#git(['worktree', 'list', '--porcelain'], { cwd: repository.repositoryPath })
+    const registered = parseWorktrees(list.stdout).find((worktree) => worktree.branch === `refs/heads/${branch}`)
+    if (!registered) return { retirable: false, reason: 'no_worktree' }
+    if (registered.prunable) return { retirable: false, reason: 'worktree_missing' }
+    let worktreePath
+    try {
+      worktreePath = await realpath(registered.path)
+    } catch {
+      return { retirable: false, reason: 'worktree_missing' }
+    }
+    let managedRoot = this.#rootPath
+    try { managedRoot = await realpath(this.#rootPath) } catch { /* compare unresolved */ }
+    if (!pathIsWithin(managedRoot, worktreePath) || worktreePath === managedRoot) {
+      return { retirable: false, reason: 'not_managed' }
+    }
+    if (typeof landingPending === 'function' && await landingPending(branch)) {
+      return { retirable: false, reason: 'landing_pending', worktreePath }
+    }
+    const status = await this.#git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+      cwd: worktreePath,
+      allowFailure: true,
+    })
+    if (status.exitCode !== 0) return { retirable: false, reason: 'status_unavailable', worktreePath }
+    if (statusEntries(status.stdout).length > 0) return { retirable: false, reason: 'dirty', worktreePath }
+    for (const marker of ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+      const inProgress = await this.#git(['rev-parse', '-q', '--verify', marker], { cwd: worktreePath, allowFailure: true })
+      if (inProgress.exitCode === 0) return { retirable: false, reason: 'operation_in_progress', worktreePath }
+    }
+    let target = requestedTarget
+    if (!target) {
+      const saved = await this.#git(['config', '--get', `branch.${branch}.ensyncTargetBranch`], {
+        cwd: repository.repositoryPath,
+        allowFailure: true,
+      })
+      target = saved.exitCode === 0 ? firstLine(saved.stdout) : null
+    }
+    // Branches from older Ensync builds have no saved target. Work that is
+    // already in the checked-out branch is safe to retire against it.
+    target ||= repository.branch
+    if (!target) return { retirable: false, reason: 'target_unknown', worktreePath }
+    const landed = await this.#git(['merge-base', '--is-ancestor', `refs/heads/${branch}`, `refs/heads/${target}`], {
+      cwd: repository.repositoryPath,
+      allowFailure: true,
+    })
+    if (landed.exitCode !== 0) return { retirable: false, reason: 'unlanded_commits', worktreePath, target }
+    return { retirable: true, reason: 'landed', worktreePath, target }
+  }
+
   async #captureRepositoryTarget(repositoryPath) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const before = await this.#git(['symbolic-ref', '--quiet', 'HEAD'], {
@@ -600,13 +779,13 @@ export class ProjectIsolationService {
     let targetBranch
     let targetBaseSha = repository.head
 
-    if (registered) {
-      if (registered.prunable) {
-        throw new ProjectIsolationError(
-          'managed_worktree_missing',
-          `The protected Ensync branch ${branch} points to a missing worktree. Remove the stale Git worktree registration and retry.`,
-        )
-      }
+    if (registered?.prunable) {
+      // The worktree directory is gone (removed by cleanup or by hand) while
+      // Git still lists it. Drop the dead registration; the branch and its
+      // commits stay, and the worktree is restored from the branch below.
+      await this.#git(['worktree', 'prune'], { cwd: repository.repositoryPath })
+    }
+    if (registered && !registered.prunable) {
       worktreePath = await canonicalDirectory(
         registered.path,
         'managed_worktree_missing',
@@ -615,17 +794,18 @@ export class ProjectIsolationService {
       reused = true
       targetBranch = await this.#existingTargetBranch(worktreePath, branch, repository.branch)
       targetBaseSha = await this.#existingTargetBaseSha(worktreePath, branch)
+    } else if ((await this.#git(['show-ref', '--verify', '--quiet', branchRef], {
+      cwd: repository.repositoryPath,
+      allowFailure: true,
+    })).exitCode === 0) {
+      // The conversation's worktree was retired after its work landed (or
+      // removed by hand). Its branch kept every commit, so the next message
+      // checks that branch out again at the same managed path and continues.
+      worktreePath = await this.#restoreWorkspace(repository, branch)
+      reused = true
+      targetBranch = await this.#existingTargetBranch(worktreePath, branch, repository.branch)
+      targetBaseSha = await this.#existingTargetBaseSha(worktreePath, branch)
     } else {
-      const branchExists = await this.#git(['show-ref', '--verify', '--quiet', branchRef], {
-        cwd: repository.repositoryPath,
-        allowFailure: true,
-      })
-      if (branchExists.exitCode === 0) {
-        throw new ProjectIsolationError(
-          'managed_worktree_missing',
-          `The protected branch ${branch} exists without a registered worktree. Its commits were preserved; restore or attach a worktree for that branch before retrying.`,
-        )
-      }
       if (!repository.branch) {
         throw new ProjectIsolationError(
           'project_baseline_unavailable',
