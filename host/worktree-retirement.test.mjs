@@ -245,3 +245,25 @@ test('a branch from an older build without a saved target is judged against the 
   const retired = await current.isolation.retireLandedWorkspace({ repositoryPath: current.repository, branch: workspace.branch })
   assert.equal(retired.removed, true)
 })
+
+test('retiring a worktree stops a dev server the chat left running inside it', async (context) => {
+  const { spawn } = await import('node:child_process')
+  const current = await fixture(context)
+  const workspace = await landedChat(current, 'chat:server')
+  // Detached like `npm run dev &`: no job owns it once its shell exits. It
+  // exits on its own after 20 s so a failing run cannot leak it.
+  const server = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000);setTimeout(()=>process.exit(0),20000)'], {
+    cwd: workspace.repositoryPath,
+    detached: true,
+    stdio: 'ignore',
+  })
+  server.unref()
+  context.after(() => { try { process.kill(server.pid, 'SIGKILL') } catch {} })
+  const exited = new Promise((resolveExit) => server.once('exit', resolveExit))
+
+  const retired = await current.isolation.retireLandedWorkspace({ repositoryPath: current.repository, branch: workspace.branch })
+  assert.equal(retired.removed, true)
+  assert.ok(retired.stoppedPids.includes(server.pid))
+  await exited
+  assert.throws(() => process.kill(server.pid, 0))
+})

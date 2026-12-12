@@ -6,12 +6,16 @@ import test from 'node:test'
 
 import { runProcess } from './command.mjs'
 
+// Every fixture process below exits by itself after 30 s. Several are detached
+// or ignore SIGTERM on purpose, so an interrupted run (a killed test runner, a
+// timed-out agent command) would otherwise leave them running for weeks.
+
 test('process cancellation is bounded even when the child ignores graceful termination', async () => {
   const controller = new AbortController()
   const startedAt = Date.now()
   const resultPromise = runProcess(
     process.execPath,
-    ['-e', 'process.on("SIGTERM",()=>{});setInterval(()=>{},1000)'],
+    ['-e', 'process.on("SIGTERM",()=>{});setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000)'],
     {
       signal: controller.signal,
       timeoutMs: 5_000,
@@ -35,13 +39,13 @@ test('isolated process-tree cancellation kills a detached tool descendant before
     'const fs=require("node:fs");',
     'process.on("SIGTERM",()=>{});',
     `setTimeout(()=>fs.writeFileSync(${JSON.stringify(marker)},"survived"),400);`,
-    'setInterval(()=>{},1000);',
+    'setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000);',
   ].join('')
   const parent = [
     'const {spawn}=require("node:child_process");',
     `spawn(process.execPath,["-e",${JSON.stringify(descendant)}],{detached:true,stdio:"ignore"}).unref();`,
     'process.stdout.write("ready");',
-    'setInterval(()=>{},1000);',
+    'setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000);',
   ].join('')
   const controller = new AbortController()
 
@@ -65,7 +69,7 @@ test('a successful isolated process is quiescent before a detached tool can muta
   const descendant = [
     'const fs=require("node:fs");',
     `setTimeout(()=>fs.writeFileSync(${JSON.stringify(marker)},"survived"),400);`,
-    'setInterval(()=>{},1000);',
+    'setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000);',
   ].join('')
   const parent = [
     'const {spawn}=require("node:child_process");',
@@ -157,7 +161,7 @@ test('an explicit null hard timeout disables the legacy wall-clock deadline', as
 test('process reports inactivity separately from its hard ceiling', async () => {
   const inactive = await runProcess(
     process.execPath,
-    ['-e', 'setInterval(() => {}, 1_000)'],
+    ['-e', 'setInterval(() => {}, 1_000);setTimeout(() => process.exit(0), 30_000)'],
     {
       inactivityTimeoutMs: 50,
       hardTimeoutMs: 1_000,
@@ -185,7 +189,7 @@ test('process reports inactivity separately from its hard ceiling', async () => 
 test('an unanswered question stops holding the watchdog once its own bound expires', async () => {
   const result = await runProcess(
     process.execPath,
-    ['-e', 'process.stdin.resume();setInterval(() => {}, 1_000)'],
+    ['-e', 'process.stdin.resume();setInterval(() => {}, 1_000);setTimeout(() => process.exit(0), 30_000)'],
     {
       input: '',
       keepStdinOpen: true,
@@ -267,7 +271,7 @@ test('a CLI that outlives its exit bound after input ends is stopped, and that i
   const result = await runProcess(
     process.execPath,
     // Like Claude waiting on a hung background shell: output is done, the process lingers.
-    ['-e', 'process.stdout.write("answer");process.stdin.resume();process.stdin.on("end",()=>{});setInterval(()=>{},1000)'],
+    ['-e', 'process.stdout.write("answer");process.stdin.resume();process.stdin.on("end",()=>{});setInterval(()=>{},1000);setTimeout(()=>process.exit(0),30000)'],
     {
       input: '',
       keepStdinOpen: true,

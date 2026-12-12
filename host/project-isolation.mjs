@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { AgentWorktreeClient, resolveAgentWorktreeExecutable } from './agent-worktree-client.mjs'
 import { ensureGitRepositoryBaseline, gitFailureMessage, runGit } from './git.mjs'
+import { stopProcessesInDirectory } from './directory-processes.mjs'
 
 
 const BASELINE_TIMEOUT_MS = 120_000
@@ -173,6 +174,7 @@ export class ProjectIsolationService {
   #homePath
   #now
   #client
+  #stopProcessesInDirectory
   #clientPromise = null
   #active = new Map()
   #operationContext = new AsyncLocalStorage()
@@ -190,6 +192,7 @@ export class ProjectIsolationService {
     this.#homePath = options.homePath
     this.#now = options.now ?? Date.now
     this.#client = options.agentWorktreeClient ?? null
+    this.#stopProcessesInDirectory = options.stopProcessesInDirectory ?? stopProcessesInDirectory
   }
 
   async acquire(projectPath, rawWorkspaceKey, options = {}) {
@@ -636,12 +639,15 @@ export class ProjectIsolationService {
     return this.#withRepositoryPreparation(repository.commonGitDirectory, async () => {
       const verdict = await this.#landedWorkspaceVerdict(repository, branch, targetBranch, landingPending)
       if (!verdict.retirable) return { removed: false, reason: verdict.reason }
+      // A dev server or watcher the chat left running would otherwise outlive
+      // its worktree indefinitely (reparented to launchd, still holding its port).
+      const stoppedPids = await this.#stopProcessesInDirectory(verdict.worktreePath).catch(() => [])
       const removal = await this.#git(['worktree', 'remove', verdict.worktreePath], {
         cwd: repository.repositoryPath,
         allowFailure: true,
       })
       if (removal.exitCode !== 0) return { removed: false, reason: 'remove_refused' }
-      return { removed: true, reason: 'landed', worktreePath: verdict.worktreePath }
+      return { removed: true, reason: 'landed', worktreePath: verdict.worktreePath, stoppedPids }
     })
   }
 
