@@ -9,9 +9,12 @@
   width: min(720px, 100%);
   margin: 0 auto 10px;
   padding: 12px 14px;
+  /* Sized to its questions (up to 60% of the window) and never squeezed: with
+     flex-shrink it was pressed to ~240px, leaving two lines of the questions
+     visible. The transcript above, which scrolls, is what gives way. */
   min-height: 0;
-  max-height: min(55vh, 560px);
-  flex: 0 1 auto;
+  max-height: min(60vh, 640px);
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -24,7 +27,7 @@
 
 .provider-question__body {
   min-height: 0;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   display: grid;
   align-content: start;
   gap: 10px;
