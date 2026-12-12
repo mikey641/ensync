@@ -165,6 +165,7 @@ import {
 import { buildAutoContextPrompt, buildTranscriptReplayPrompt } from './lib/autoContextPrompt.mjs'
 import { appendFallbackReason, safeFallbackProof } from './lib/safeFallback.mjs'
 import { retryableFailedTurn } from './lib/failedTurnRetry.mjs'
+import { CONTINUE_STOPPED_TURN_MESSAGE, sessionForStoppedTurn, stoppedTurnResume } from './lib/stoppedTurn.mjs'
 import {
   chatRunPreferences,
   effortForModelSize,
@@ -1067,6 +1068,9 @@ function App() {
   // Deliberately not persisted: after a restart Ensync no longer holds that
   // proof in hand, and it will not invite a re-run it cannot vouch for.
   const [verifiedRetryableChatIds, setVerifiedRetryableChatIds] = useState<ReadonlySet<string>>(() => new Set())
+  // Chats whose last Claude turn stopped without an answer and can be
+  // continued in the same Claude session.
+  const [continuableChatIds, setContinuableChatIds] = useState<ReadonlySet<string>>(() => new Set())
   const [readCompletionByChat, setReadCompletionByChat] = useState<Record<string, string>>(
     hydrated?.readCompletionByChat ?? {},
   )
@@ -3233,6 +3237,19 @@ function App() {
     const currentRun = inFlightRunsRef.current[chatId] ?? run
     const nextSessions = { ...chatSessionsRef.current }
     delete nextSessions[chatId]
+    // A Claude turn that stopped before its answer keeps its session, so
+    // Continue resumes it instead of starting over with a transcript.
+    const stoppedSession = cancelled ? null : sessionForStoppedTurn(stoppedTurnResume(error), {
+      targetKey: currentRun.executionTarget,
+      messageCount: chatsRef.current.find((chat) => chat.id === chatId)?.messages.length ?? 0,
+    })
+    if (stoppedSession) nextSessions[chatId] = stoppedSession
+    setContinuableChatIds((current) => {
+      const next = new Set(current)
+      if (stoppedSession) next.add(chatId)
+      else next.delete(chatId)
+      return next
+    })
     chatSessionsRef.current = nextSessions
     setChatSessions(nextSessions)
     const nextChats = chatsRef.current.map((chat) => {
@@ -4711,6 +4728,14 @@ function App() {
     void handleSend(chatId)
   }
 
+  const handleContinueStoppedTurn = (chatId: string) => {
+    setContinuableChatIds(withoutChatId(chatId))
+    draftsRef.current = { ...draftsRef.current, [chatId]: CONTINUE_STOPPED_TURN_MESSAGE }
+    setDrafts(draftsRef.current)
+    updateChatError(chatId, null)
+    void handleSend(chatId)
+  }
+
   const handleResumeQueue = (chatId: string) => {
     updatePromptQueues(approveNextQueuedPrompt(promptQueuesRef.current, chatId, new Date().toISOString()))
     setChatErrors((current) => ({ ...current, [chatId]: null }))
@@ -4965,6 +4990,7 @@ function App() {
                 queuedPrompts={promptQueues[chat.id] ?? []}
                 error={chatErrors[chat.id] ?? null}
                 retryVerified={verifiedRetryableChatIds.has(chat.id)}
+                continuable={continuableChatIds.has(chat.id)}
                 providerMenuOpen={providerMenuChatId === chat.id}
                 modelMenuOpen={modelMenuChatId === chat.id}
                 autoFallback={autoFallback}
@@ -4984,6 +5010,7 @@ function App() {
                 onStop={() => handleStop(chat.id)}
                 onResumeQueue={() => handleResumeQueue(chat.id)}
                 onRetryFailedTurn={() => handleRetryFailedTurn(chat.id)}
+                onContinueStoppedTurn={() => handleContinueStoppedTurn(chat.id)}
                 onViewOccupiedRun={() => void handleViewOccupiedRun(chat.id)}
                 onPushQueuedNow={() => occupied
                   ? void handleTransferToOccupiedRun(chat.id, false)
@@ -5133,6 +5160,7 @@ function ConversationPane({
   queuedPrompts,
   error,
   retryVerified,
+  continuable,
   providerMenuOpen,
   modelMenuOpen,
   autoFallback,
@@ -5149,6 +5177,7 @@ function ConversationPane({
   onStop,
   onResumeQueue,
   onRetryFailedTurn,
+  onContinueStoppedTurn,
   onViewOccupiedRun,
   onPushQueuedNow,
   onStopAndSendNow,
@@ -5198,6 +5227,7 @@ function ConversationPane({
   queuedPrompts: QueuedPrompt[]
   error: string | null
   retryVerified: boolean
+  continuable: boolean
   providerMenuOpen: boolean
   modelMenuOpen: boolean
   autoFallback: boolean
@@ -5214,6 +5244,7 @@ function ConversationPane({
   onStop: () => void
   onResumeQueue: () => void
   onRetryFailedTurn: () => void
+  onContinueStoppedTurn: () => void
   onViewOccupiedRun: () => void
   onPushQueuedNow: () => void
   onStopAndSendNow: () => void
@@ -5633,6 +5664,14 @@ function ConversationPane({
                 onClick={onRetryFailedTurn}
                 title={`Ensync verified this attempt changed nothing. Send the same instruction to ${provider.name} again as a new turn.`}
               ><RotateCw size={12} /> Retry</button>
+            )}
+            {continuable && !sending && (
+              <button
+                type="button"
+                className="chat-run-error__retry"
+                onClick={onContinueStoppedTurn}
+                title="Resume the same Claude session and ask it to finish where it stopped."
+              ><RotateCw size={12} /> Continue</button>
             )}
           </div>}
           </div>

@@ -128,6 +128,23 @@ function controlSuccess(requestId, response) {
   })}\n`
 }
 
+/**
+ * A `result` Claude emits for a turn it opened itself to deliver a
+ * `<task-notification>`, not for the prompt Ensync sent. Measured against
+ * claude 2.1.346: resuming a session whose previous process exited with a
+ * background shell still running first emits `task_notification` (status
+ * `stopped`, reason `unfinished_at_resume`), then `init` and an immediate
+ * empty `result` with `origin: {kind: "task-notification"}` and `num_turns: 0`,
+ * and only then a second `init` for Ensync's prompt. Taking that first result
+ * as the end of the turn closed stdin while the real turn ran, so the process
+ * was stopped mid-tool and the run failed with an empty response.
+ */
+export function isClaudeNotificationResult(message) {
+  return message?.type === 'result'
+    && message.origin?.kind === 'task-notification'
+    && message.is_error !== true
+}
+
 function controlError(requestId, error) {
   return `${JSON.stringify({
     type: 'control_response',
@@ -172,6 +189,9 @@ export function createClaudeQuestionChannel(options = {}) {
   let liveShells = 0
   // The prompt starts the first turn; Claude opens every later one with `init`.
   let turnRunning = true
+  // Until the prompt's own turn reports, a result for a turn Claude opened to
+  // deliver a stale task notification is not the end of Ensync's turn.
+  let promptAnswered = false
   // A turn ended while a background task was live, so stdin was left open for it.
   let awaitingBackground = false
   let settleTimer = null
@@ -347,6 +367,8 @@ export function createClaudeQuestionChannel(options = {}) {
       // Host's signal that closing it will produce a clean exit — unless a live
       // subagent or shell can still wake the parent, which needs stdin open.
       if (message.type === 'result') {
+        if (!promptAnswered && isClaudeNotificationResult(message)) return true
+        promptAnswered = true
         turnRunning = false
         // A live message may have been folded into this turn or may open the
         // next one; keep stdin open briefly so the next turn can start.

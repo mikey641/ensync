@@ -11,7 +11,12 @@ import { CursorAgentError, CursorAgentRunner, CURSOR_SANDBOX_MODE } from './curs
 import { KIMI_FORCED_PERMISSION_MODE, KIMI_PROMPT_TRANSPORT } from './kimi-exec.mjs'
 import { JUNIE_CONFIG_DEFAULT_LOCATIONS } from './junie-exec.mjs'
 import { AUGGIE_DENIED_TOOLS, AUGGIE_PROMPT_TRANSPORT } from './auggie-exec.mjs'
-import { claudeQuestionArguments, claudeUserMessageLine, createClaudeQuestionChannel } from './claude-questions.mjs'
+import {
+  claudeQuestionArguments,
+  claudeUserMessageLine,
+  createClaudeQuestionChannel,
+  isClaudeNotificationResult,
+} from './claude-questions.mjs'
 import { ProviderQuestionError } from './provider-questions.mjs'
 import { finalCodexResponse } from './codex-response.mjs'
 import { decodeJsonEventStream } from './json-event-repair.mjs'
@@ -975,9 +980,15 @@ export function claudeStartupFailureIsSafe(stdout, stderr, outputTruncated) {
   return events.every((event) => {
     if (event.type !== 'system') return false
     if (event.subtype === 'init') return true
-    if (!['hook_started', 'hook_response'].includes(event.subtype)) return false
-    return event.hook_event === 'SessionStart'
-      || (typeof event.hook_name === 'string' && event.hook_name.startsWith('SessionStart:'))
+    // Hooks other than SessionStart run around tool work, so they disprove
+    // "no activity". Any other system subtype is CLI status that newer Claude
+    // Code versions add over time (permission_check_status, thinking_tokens,
+    // …); it reports state, never work, and must not hide a safe failure.
+    if (typeof event.subtype === 'string' && event.subtype.startsWith('hook_')) {
+      return event.hook_event === 'SessionStart'
+        || (typeof event.hook_name === 'string' && event.hook_name.startsWith('SessionStart:'))
+    }
+    return !['task_started', 'task_notification', 'task_updated', 'background_tasks_changed'].includes(event.subtype)
   })
 }
 
@@ -1117,7 +1128,11 @@ export function parseClaudeChatResult(stdout, options = {}) {
 
   // A truncated single-event stream cannot serve as its own terminal result:
   // the dropped lines may have contained the real one.
-  const result = [...events].reverse().find((event) => event.type === 'result')
+  // A result for a turn Claude opened only to deliver a task notification
+  // (see isClaudeNotificationResult) never answers the prompt. When it is the
+  // only one, the prompt's own turn was cut off before it reported.
+  const result = [...events].reverse().find((event) => event.type === 'result' && !isClaudeNotificationResult(event))
+    ?? [...events].reverse().find((event) => event.type === 'result')
     ?? (events.length === 1 && !truncation ? events[0] : null)
 
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
@@ -1252,6 +1267,80 @@ export function argumentsFor(request, attachmentPaths = [], containment = null, 
   return request.provider === 'codex'
     ? codexArguments(request, attachmentPaths, containment)
     : claudeArguments(request, containment, options)
+}
+
+/**
+ * Tools whose use proves nothing outside Claude's own context changed: reads,
+ * searches, tool discovery and its private task list. Browser, shell, MCP and
+ * edit tools are never on this list.
+ */
+export const CLAUDE_READ_ONLY_TOOLS = new Set([
+  'Read', 'Grep', 'Glob', 'LS', 'ToolSearch', 'TodoWrite', 'NotebookRead', 'WebSearch', 'WebFetch',
+])
+const CONTINUE_SUMMARY_NOTES = 3
+const CONTINUE_SUMMARY_TOOLS = 8
+
+/**
+ * What a Claude turn that stopped without a final answer had done, read from
+ * its stream: the session to resume, the tools it called (in order), its last
+ * notes, and whether every call was read-only.
+ */
+export function claudeStoppedTurnSummary(stdout) {
+  let events
+  try {
+    events = decodeJsonEventStream(stdout, { allowRepair: true }).events
+  } catch {
+    return null
+  }
+  let sessionId = null
+  let cliVersion = null
+  const tools = []
+  const notes = []
+  for (const event of events) {
+    if (event?.type === 'system' && event.subtype === 'init') {
+      if (typeof event.session_id === 'string' && event.session_id) sessionId = event.session_id
+      if (typeof event.claude_code_version === 'string') cliVersion = event.claude_code_version
+    }
+    if (event?.type === 'result' && typeof event.session_id === 'string' && event.session_id) sessionId = event.session_id
+    if (event?.type !== 'assistant' || !Array.isArray(event.message?.content)) continue
+    for (const block of event.message.content) {
+      if (block?.type === 'tool_use' && typeof block.name === 'string') tools.push(block.name)
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) notes.push(block.text.trim())
+    }
+  }
+  if (!sessionId) return null
+  return {
+    sessionId,
+    cliVersion,
+    tools: tools.slice(-CONTINUE_SUMMARY_TOOLS),
+    toolCount: tools.length,
+    notes: notes.slice(-CONTINUE_SUMMARY_NOTES).map((note) => redactTerminalText(note.slice(0, 600)).text),
+    readOnly: tools.every((name) => CLAUDE_READ_ONLY_TOOLS.has(name)),
+  }
+}
+
+export const CLAUDE_CONTINUE_PROMPT = 'Continue where you stopped. Your previous turn ended before you wrote a final answer: finish the task and then report what you did.'
+
+/**
+ * Prepended to a resumed Claude turn. A new Claude Code process reports any
+ * background task the previous process left running as a stopped
+ * <task-notification> before reading this prompt; that task is gone and must
+ * not steer the turn.
+ */
+export const CLAUDE_RESUME_NOTICE = '[ENSYNC RESUMED SESSION] This is a new Claude Code process resuming the conversation. A <task-notification> saying a background task "didn\'t finish before the previous session ended" (or any task stopped at resume) refers to work from an earlier process that no longer exists: do not wait for it, check on it, or restart it unless the message below asks for that.'
+
+function stoppedTurnError(summary) {
+  const steps = summary.tools.length > 0
+    ? ` Last steps: ${summary.tools.join(', ')}${summary.toolCount > summary.tools.length ? ` (of ${summary.toolCount})` : ''}.`
+    : ''
+  const note = summary.notes.at(-1) ? ` Its last note: "${summary.notes.at(-1).slice(0, 240)}"` : ''
+  const error = new ChatRunError(
+    'empty_cli_response',
+    `Claude Code ended its turn before writing a final answer.${steps}${note} Continue resumes the same Claude session where it stopped.`,
+    502,
+  )
+  error.resume = summary
+  return error
 }
 
 function parseResult(provider, stdout, options = {}) {
@@ -1389,9 +1478,12 @@ export class ChatRunService {
       }
     }
     const executionProjectPath = workspace?.projectPath ?? projectPath
+    const basePrompt = request.provider === 'claude' && request.sessionId
+      ? `${CLAUDE_RESUME_NOTICE}\n\n${request.prompt}`
+      : request.prompt
     const executionRequest = {
       ...request,
-      prompt: workspace ? isolatedPrompt(request.prompt, workspace) : request.prompt,
+      prompt: workspace ? isolatedPrompt(basePrompt, workspace) : basePrompt,
     }
     const publicWorkspace = workspace ? {
       path: workspace.projectPath,
@@ -1743,7 +1835,18 @@ export class ChatRunService {
       )
     }
 
-    const parsed = parseResult(request.provider, processResult.stdout, { outputTruncated })
+    let parsed
+    try {
+      parsed = parseResult(request.provider, processResult.stdout, { outputTruncated })
+    } catch (error) {
+      // A turn that stopped without its answer keeps its Claude session: the
+      // person (or a proven read-only turn, automatically) can continue it.
+      const summary = request.provider === 'claude' && error?.code === 'empty_cli_response'
+        ? claudeStoppedTurnSummary(processResult.stdout)
+        : null
+      if (summary) throw stoppedTurnError(summary)
+      throw error
+    }
     workspaceLease?.assertHeld()
     runOutcome = 'succeeded'
     return {

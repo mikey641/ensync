@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { redactTerminalText } from './chat.mjs'
+import { CLAUDE_CONTINUE_PROMPT, redactTerminalText } from './chat.mjs'
 import { safeFallbackProof } from './safe-fallback.mjs'
 
 const DEFAULT_MAX_JOBS = 128
@@ -153,6 +153,19 @@ export const DELIVERY_REPAIR_WORKSPACE_PREFIX = 'delivery-repair:'
 
 export function isDeliveryRepairWorkspaceKey(workspaceKey) {
   return typeof workspaceKey === 'string' && workspaceKey.startsWith(DELIVERY_REPAIR_WORKSPACE_PREFIX)
+}
+
+/** The bounded, renderer-safe part of a stopped Claude turn's resume details. */
+function continuableTurn(error) {
+  const resume = error?.resume
+  if (!resume || typeof resume.sessionId !== 'string' || !/^[A-Za-z0-9-]{8,128}$/.test(resume.sessionId)) return null
+  return {
+    sessionId: resume.sessionId,
+    provider: 'claude',
+    readOnly: resume.readOnly === true,
+    tools: Array.isArray(resume.tools) ? resume.tools.filter((name) => typeof name === 'string').slice(0, 8).map((name) => name.slice(0, 120)) : [],
+    notes: Array.isArray(resume.notes) ? resume.notes.filter((note) => typeof note === 'string').slice(-3).map((note) => note.slice(0, 600)) : [],
+  }
 }
 
 export class ChatJobService {
@@ -557,6 +570,7 @@ export class ChatJobService {
     try {
       let result
       let attempt = 0
+      let resumedStoppedTurn = false
       const MAX_AUTO_CONTINUATIONS = 3
       const attemptedProviders = [job.request?.provider].filter(Boolean)
       while (true) {
@@ -644,6 +658,30 @@ export class ChatJobService {
             }
           }
 
+          // Claude ended its turn without an answer after only read-only
+          // steps, and the worktree is clean: nothing outside its context
+          // changed, so its own session is resumed once to finish the turn.
+          const stopped = runError?.resume
+          if (
+            !resumedStoppedTurn
+            && job.kind === 'local'
+            && runPayload.code === 'empty_cli_response'
+            && job.request?.provider === 'claude'
+            && typeof stopped?.sessionId === 'string'
+            && stopped.readOnly === true
+            && isClean
+          ) {
+            resumedStoppedTurn = true
+            this.#record(job, {
+              type: 'notice',
+              message: `Claude Code ended its turn without an answer after only read-only steps${stopped.tools?.length ? ` (${stopped.tools.join(', ')})` : ''}. Ensync is continuing the same Claude session.`,
+              code: 'auto_continuation',
+              at: this.#now(),
+            })
+            job.request = { ...job.request, sessionId: stopped.sessionId, prompt: CLAUDE_CONTINUE_PROMPT }
+            continue
+          }
+
           // Context exhaustion (invalid_cli_output): continue with a fresh
           // session on the same or next provider if the worktree is clean.
           if (
@@ -713,6 +751,8 @@ export class ChatJobService {
         code: payload.code,
         status: payload.status,
         safeToRetry: payload.safeToRetry,
+        // The Claude session a stopped turn can be continued in, and what it did.
+        ...(continuableTurn(error) ? { resume: continuableTurn(error) } : {}),
         at: job.finishedAt,
       })
     } finally {

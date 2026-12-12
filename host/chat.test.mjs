@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import test from 'node:test'
 import {
   argumentsFor,
+  CLAUDE_RESUME_NOTICE,
   ChatRunError,
   ChatRunService,
   parseClaudeChatResult,
@@ -880,7 +881,8 @@ test('Claude chat resumes a verified session without putting the prompt in argum
     sessionId,
     '--chrome',
   ])
-  assert.equal(captured[2].input, 'Continue the implementation')
+  // A resumed turn is told that a background task left by an earlier process is stale.
+  assert.equal(captured[2].input, `${CLAUDE_RESUME_NOTICE}\n\nContinue the implementation`)
   assert.equal(result.response, 'Real Claude response')
   assert.equal(result.model, 'claude-opus-4-6')
   assert.equal(result.requestedEffort, 'max')
