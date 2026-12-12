@@ -528,3 +528,57 @@ test('a delivery waiting for its next re-check does not keep the Host busy', asy
   assert.equal(coordinator.hasActiveWork(), false)
   await coordinator.shutdown()
 })
+
+test('an undeployed push is settled by a newer production deploy that contains it, and polling stops', async () => {
+  const journal = new MemoryJournal()
+  const older = 'c'.repeat(40)
+  const newer = 'd'.repeat(40)
+  await journal.upsertLanding({ ...item, savedSha: '1'.repeat(40) }, 'pushed')
+  await journal.update('delivery-1', { productionCommitSha: older })
+  await journal.upsertLanding({ ...item, id: 'landing-2', savedSha: '2'.repeat(40) }, 'pushed')
+  await journal.update('delivery-2', { productionCommitSha: newer })
+  let inspections = 0
+  const coordinator = new DeliveryCoordinator({
+    journal,
+    pollMs: 5,
+    isAncestor: async (_repository, ancestor, descendant) => ancestor === older && descendant === newer,
+    // Vercel built only the newest push.
+    adapters: [{ inspect: async (record) => {
+      inspections += 1
+      return record.productionCommitSha === newer
+        ? { available: true, provider: 'vercel', state: 'ready', deploymentId: 'dpl_new', deploymentUrl: 'https://app.example' }
+        : { available: true, provider: 'vercel', state: 'missing' }
+    } }],
+  })
+  await coordinator.start()
+  await settle()
+  await settle()
+  const [first, second] = await journal.list()
+  assert.equal(second.state, 'production')
+  assert.equal(first.state, 'production')
+  assert.equal(first.supersededByCommitSha, newer)
+  const settledAt = inspections
+  await settle()
+  assert.equal(inspections, settledAt, 'nothing is polled once both are live')
+  assert.equal(coordinator.hasActiveWork(), false)
+  await coordinator.shutdown()
+})
+
+test('a landing that never pushed and a repository with no deploy target are not polled forever', async () => {
+  const journal = new MemoryJournal()
+  await journal.upsertLanding({ ...item, savedSha: '7'.repeat(40) }, 'landing')
+  await journal.upsertLanding({ ...item, id: 'landing-2', savedSha: '8'.repeat(40) }, 'pushed')
+  await journal.update('delivery-2', { productionCommitSha: SHA })
+  let inspections = 0
+  const coordinator = new DeliveryCoordinator({
+    journal,
+    pollMs: 5,
+    adapters: [{ inspect: async () => { inspections += 1; return { available: false, provider: 'vercel', reason: 'No linked Vercel project was found for this repository.' } } }],
+  })
+  await coordinator.start()
+  await settle()
+  await settle()
+  assert.equal(inspections, 1)
+  assert.equal(coordinator.timers.size, 0)
+  await coordinator.shutdown()
+})

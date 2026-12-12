@@ -1,4 +1,5 @@
 const DEFAULT_POLL_MS = 10_000
+const MISSING_DEPLOYMENT_GIVE_UP_MS = 24 * 60 * 60_000
 const DEFAULT_RETRY_DELAYS = [1_000, 5_000, 30_000, 120_000, 600_000]
 const MAX_TURN_ID_CHARACTERS = 256
 const TURN_IDENTITY_PROOFS = new Set(['captured', 'commit_trailer', 'legacy_job'])
@@ -412,14 +413,13 @@ export class DeliveryCoordinator {
   async #poll(id) {
     const record = (await this.journal.list()).find((candidate) => candidate.id === id)
     if (!record || record.deliveryTarget === 'protected_branch' || record.state === 'production' || this.stopping) return
-    if (!record.productionCommitSha) {
-      this.#schedule(id)
-      return
-    }
+    // Not pushed yet: the landing's 'pushed' event schedules the first check,
+    // so polling here only spun every 10 s for landings that never pushed.
+    if (!record.productionCommitSha) return
     const adapter = this.adapters[0]
     if (!adapter) {
+      // Terminal until something changes; the next Host start checks again.
       await this.journal.update(id, { state: 'unavailable', repairState: 'unavailable', failureMessage: 'No production deployment adapter is available.' })
-      this.#schedule(id, 60_000)
       return
     }
     const deploymentSha = deliveryDeploymentSha(record)
@@ -433,7 +433,8 @@ export class DeliveryCoordinator {
         repairState: 'unavailable',
         failureMessage: observed.reason,
       })
-      this.#schedule(id, 60_000)
+      // "No linked Vercel project" does not change by itself. Re-checking every
+      // minute forever was pure load; the next Host start checks again.
       return
     }
     const deployment = {
@@ -442,6 +443,7 @@ export class DeliveryCoordinator {
       deploymentUrl: observed.deploymentUrl ?? null,
       deploymentDashboardUrl: observed.deploymentDashboardUrl ?? null,
     }
+    if (observed.state === 'missing' && await this.#markSupersededIfDeployed(record)) return
     if (observed.state === 'missing' || observed.state === 'building') {
       await this.journal.update(id, {
         ...deployment,
@@ -450,6 +452,11 @@ export class DeliveryCoordinator {
         failureMessage: null,
         failureLog: null,
       })
+      // A deployment that has not appeared a day after the push is not coming
+      // (skipped or ignored build). Stop polling; a newer deploy that contains
+      // it, or the next Host start, settles it.
+      const ageMs = Date.now() - Date.parse(record.createdAt ?? '')
+      if (observed.state === 'missing' && ageMs > MISSING_DEPLOYMENT_GIVE_UP_MS) return
       this.#schedule(id)
       return
     }
@@ -479,6 +486,7 @@ export class DeliveryCoordinator {
           })
         }
       }
+      await this.#settleSupersededBy({ ...record, ...deployment, productionCommitSha: deploymentSha, productionAt })
       return
     }
     const redactedLog = this.redact(observed.failureLog ?? '')
@@ -492,6 +500,57 @@ export class DeliveryCoordinator {
     await this.#repair(deploymentSha === failed.productionCommitSha
       ? failed
       : { ...failed, productionCommitSha: deploymentSha })
+  }
+
+  /**
+   * Vercel often builds only the newest of several quick pushes, so an older
+   * commit never gets a deployment of its own and its record stayed 'pushed',
+   * polled every 10 s forever. Once a newer commit that contains it is live in
+   * production, so is this commit's work.
+   */
+  async #markSupersededIfDeployed(record) {
+    const sha = deliveryDeploymentSha(record)
+    for (const newer of await this.journal.list()) {
+      if (newer.id === record.id || newer.state !== 'production' || !newer.productionCommitSha
+        || newer.repositoryPath !== record.repositoryPath || newer.targetBranch !== record.targetBranch
+        || newer.productionCommitSha === sha) continue
+      if (await this.isAncestor(record.repositoryPath, sha, newer.productionCommitSha)) {
+        await this.#markSuperseded(record, newer)
+        return true
+      }
+    }
+    return false
+  }
+
+  /** After a deployment goes live, closes every older waiting record it contains. */
+  async #settleSupersededBy(live) {
+    for (const older of await this.journal.list()) {
+      const sha = deliveryDeploymentSha(older)
+      if (older.id === live.id || !sha || sha === live.productionCommitSha
+        || !['pushed', 'building'].includes(older.state)
+        || older.repositoryPath !== live.repositoryPath || older.targetBranch !== live.targetBranch) continue
+      if (await this.isAncestor(older.repositoryPath, sha, live.productionCommitSha)) await this.#markSuperseded(older, live)
+    }
+  }
+
+  async #markSuperseded(record, newer) {
+    const timer = this.timers.get(record.id)
+    if (timer) clearTimeout(timer)
+    this.timers.delete(record.id)
+    await this.journal.update(record.id, {
+      state: 'production',
+      repairState: 'idle',
+      supersededByCommitSha: newer.productionCommitSha,
+      deploymentProvider: newer.deploymentProvider ?? record.deploymentProvider ?? null,
+      deploymentId: newer.deploymentId ?? null,
+      deploymentUrl: newer.deploymentUrl ?? null,
+      deploymentDashboardUrl: newer.deploymentDashboardUrl ?? null,
+      failureCode: null,
+      failureMessage: null,
+      failureLog: null,
+      productionAt: newer.productionAt ?? new Date().toISOString(),
+      nextActionAt: null,
+    })
   }
 
   async #repair(record) {
