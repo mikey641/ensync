@@ -223,3 +223,20 @@ test('a completed CLI answer that reports no subscription quota is not retried',
   assert.equal(attempts, 1)
   assert.equal(usage, null)
 })
+
+test('Claude usage parser skips informational segments such as "day 7 of 7" before the reset', () => {
+  const usage = parseClaudeUsageProbe(probeResult({
+    type: 'result',
+    is_error: false,
+    num_turns: 0,
+    duration_api_ms: 0,
+    total_cost_usd: 0,
+    usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    result: 'You are currently using your subscription to power your Claude Code usage\n\nCurrent week (all models): 93% used · day 7 of 7 · resets Dec 13 at 12am (Asia/Jerusalem)\nCurrent week (Fable): 0% used · resets Dec 13 at 12am (Asia/Jerusalem)\n\nWhat\'s contributing to your usage?',
+  }), '2026-12-12T11:40:00.000Z', 'max')
+
+  assert.equal(usage.usedPercent, 93)
+  assert.equal(usage.resetLabel, 'Dec 13 at 12am (Asia/Jerusalem)')
+  assert.equal(usage.resetWindow, 'Week (all models)')
+  assert.equal(usage.sessionUsedPercent, null)
+})

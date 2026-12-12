@@ -75,15 +75,21 @@ export function parseClaudeUsageProbe(result, checkedAt = new Date().toISOString
     || !terminal.result.includes('using your subscription')
   ) return null
 
+  // A window line is "<label>: N% used" followed by " · "-separated segments.
+  // Claude adds informational segments over time (e.g. "day 7 of 7" before the
+  // reset), so only the "resets …" segment is read and any other is skipped
+  // rather than letting it reject the whole line.
   const windows = terminal.result.split('\n').flatMap((line) => {
-    const match = line.match(/^Current (session|week \(all models\)): ([0-9]+(?:\.[0-9]+)?)% used(?: · resets (.+))?$/i)
+    const [head, ...segments] = line.split(' · ')
+    const match = head.match(/^Current (session|week \(all models\)): ([0-9]+(?:\.[0-9]+)?)% used$/i)
     if (!match) return []
     const usedPercent = numericPercent(match[2])
+    const resetText = segments.find((segment) => /^resets /i.test(segment))?.replace(/^resets /i, '')
     return usedPercent === null ? [] : [{
       label: match[1],
       usedPercent,
-      resetLabel: exactResetLabel(match[3], version),
-      resetTextWasPresent: Boolean(match[3]?.trim()),
+      resetLabel: exactResetLabel(resetText, version),
+      resetTextWasPresent: Boolean(resetText?.trim()),
     }]
   })
   // The five-hour session window is the one that actually gates the next turn,
