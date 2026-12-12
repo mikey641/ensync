@@ -508,3 +508,23 @@ test('delivery status isolates records to the requesting conversation branch', a
   assert.equal(secondStatus.production, null)
   assert.equal(secondStatus.pending.savedSha, other.savedSha)
 })
+
+test('a delivery waiting for its next re-check does not keep the Host busy', async () => {
+  const journal = new MemoryJournal()
+  await journal.upsertLanding(item, 'pushed')
+  await journal.update('delivery-1', { productionCommitSha: SHA })
+  let inspections = 0
+  const coordinator = new DeliveryCoordinator({
+    journal,
+    pollMs: 60_000,
+    // No linked Vercel project: this record is re-checked forever.
+    adapters: [{ inspect: async () => { inspections += 1; return { available: false, provider: 'vercel', reason: 'No linked Vercel project was found for this repository.' } } }],
+  })
+  await coordinator.start()
+  await settle()
+  assert.equal(inspections, 1)
+  assert.equal((await journal.list())[0].state, 'unavailable')
+  // The next re-check is scheduled, but nothing is in flight.
+  assert.equal(coordinator.hasActiveWork(), false)
+  await coordinator.shutdown()
+})

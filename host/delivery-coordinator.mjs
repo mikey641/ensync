@@ -301,8 +301,16 @@ export class DeliveryCoordinator {
     }
   }
 
+  /**
+   * Only a poll in flight is work. A scheduled re-check is just waiting: every
+   * non-production record is persisted and start() reschedules it, so a Host
+   * restart loses nothing. Counting the timers made the Host permanently busy,
+   * because a delivery that never reaches production (no linked Vercel project,
+   * or a push a later deploy superseded) is re-checked forever, and the
+   * updater then never restarted a stale Host.
+   */
   hasActiveWork() {
-    return this.running.size > 0 || this.timers.size > 0
+    return this.running.size > 0
   }
 
   async shutdown() {
