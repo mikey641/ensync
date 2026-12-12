@@ -234,3 +234,15 @@ test('the window keeps a stopped turn\'s Claude session so Continue resumes it',
   assert.equal(stoppedTurnResume({ payload: { code: 'empty_cli_response' } }), null)
   assert.equal(stoppedTurnResume({ payload: { code: 'empty_cli_response', resume: { provider: 'claude', sessionId: '../../x' } } }), null)
 })
+
+test('a report written after the subagent returns replaces the "waiting" reply as the answer', () => {
+  // The prompt's turn ends while a background agent still works; Claude then
+  // reopens a turn on the agent's task-notification and writes the real report.
+  const waiting = answer("I'm waiting for the books agent to finish; I'll report once it's back.")
+  const report = { ...answer('I went through both pages and fixed what was wrong.'), origin: { kind: 'task-notification' } }
+  assert.equal(parseClaudeChatResult(lines([INIT, note('Working'), waiting, INIT, report])).response, report.result)
+
+  // An empty trailing notification turn does not wipe out the answer.
+  assert.equal(parseClaudeChatResult(lines([INIT, waiting, INIT, report, NOTIFICATION_RESULT])).response, report.result)
+  assert.equal(parseClaudeChatResult(lines([INIT, answer('DONE'), NOTIFICATION_RESULT])).response, 'DONE')
+})

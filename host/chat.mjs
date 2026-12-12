@@ -912,6 +912,27 @@ function usageFrom(value) {
 }
 
 /**
+ * The run's answer is its last `result`, except a task-notification result
+ * that came before the prompt's own turn ended: that one is the empty result
+ * a resumed session emits for a background task the previous process left
+ * running (see isClaudeNotificationResult). A notification turn *after* the
+ * prompt's own result is the run continuing: when the prompt's turn ended with
+ * "waiting for the subagent", Claude reopens a turn on the subagent's
+ * notification and writes the real report there. Skipping every notification
+ * result kept the "I'm waiting…" text as the final reply.
+ */
+function claudeFinalResult(events) {
+  const results = events.filter((event) => event?.type === 'result')
+  const promptTurn = results.findIndex((event) => !isClaudeNotificationResult(event))
+  if (promptTurn === -1) return results.at(-1) ?? null
+  // An empty trailing notification turn (a background shell stopping as the
+  // process exits) must not replace the answer either.
+  const later = results.slice(promptTurn + 1).reverse()
+    .find((event) => event.is_error === false && typeof event.result === 'string' && event.result.trim())
+  return later ?? results[promptTurn]
+}
+
+/**
  * Claude reports each turn's own usage on that turn's `result`. A run that
  * waited for a background subagent ends with one result per turn, so its usage
  * is their sum, and a count that any turn left unreported stays unknown.
@@ -1131,8 +1152,7 @@ export function parseClaudeChatResult(stdout, options = {}) {
   // A result for a turn Claude opened only to deliver a task notification
   // (see isClaudeNotificationResult) never answers the prompt. When it is the
   // only one, the prompt's own turn was cut off before it reported.
-  const result = [...events].reverse().find((event) => event.type === 'result' && !isClaudeNotificationResult(event))
-    ?? [...events].reverse().find((event) => event.type === 'result')
+  const result = claudeFinalResult(events)
     ?? (events.length === 1 && !truncation ? events[0] : null)
 
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
