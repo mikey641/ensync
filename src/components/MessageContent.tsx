@@ -103,7 +103,7 @@ function FileChip({ display, path, line, projectPath }: {
     }
     if (!ok) {
       setFailed(true)
-      window.setTimeout(() => setFailed(false), 1_800)
+      window.setTimeout(() => setFailed(false), 3_000)
     }
   }
 
@@ -115,6 +115,7 @@ function FileChip({ display, path, line, projectPath }: {
       title={failed ? "Couldn't open" : `Open ${path}`}
     >
       <code dir="ltr">{display}</code>
+      {failed && <span className="message-file-chip__error" role="status">Couldn't open</span>}
     </button>
   )
 }

@@ -4,6 +4,7 @@ import {
   parseInline as parseInlineModern,
   parseMarkdown as parseMarkdownModern,
   safeMarkdownHref,
+  classifyLinkTarget,
 } from '../src/lib/markdown.mjs'
 
 // This file is an earlier, frozen generation of the markdown spec whose AST
@@ -258,4 +259,20 @@ test('empty and blank input yields no blocks', () => {
   assert.deepEqual(parseMarkdown(''), [])
   assert.deepEqual(parseMarkdown('   \n\n'), [])
   assert.deepEqual(parseMarkdown(null), [])
+})
+
+test('a file URL keeps backslashes and unencoded characters in the folder name', () => {
+  // The real Google Drive shared-drive folder is named "data (\\srv25) (F:)".
+  // Agents write such links unencoded inside <…>; new URL() turned the
+  // backslashes into "/" and the link pointed at a folder that does not exist.
+  const folder = '/Users/me/Library/CloudStorage/GoogleDrive-x/Shared drives/data (\\\\srv25) (F:)/ישראל/13. v28b הדמיות AI (כמו EVOLVE)'
+  assert.deepEqual(classifyLinkTarget(`file://${folder}`), { kind: 'file', path: folder })
+  assert.deepEqual(classifyLinkTarget('file:///Users/me/My%20Folder/a.txt'), { kind: 'file', path: '/Users/me/My Folder/a.txt' })
+  assert.deepEqual(classifyLinkTarget('file:///Users/me/50% off/a.txt'), { kind: 'file', path: '/Users/me/50% off/a.txt' })
+  assert.deepEqual(classifyLinkTarget('file://localhost/Users/me/a.txt'), { kind: 'file', path: '/Users/me/a.txt' })
+  assert.deepEqual(classifyLinkTarget('file:///C:/Users/me/a.txt'), { kind: 'file', path: 'C:/Users/me/a.txt' })
+
+  const [paragraph] = parseMarkdownModern(`Folder link: [13. v28b](<file://${folder}>)`)
+  const link = paragraph.content.find((node) => node.type === 'link')
+  assert.deepEqual(classifyLinkTarget(link.href), { kind: 'file', path: folder })
 })

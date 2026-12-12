@@ -538,13 +538,23 @@ export function classifyLinkTarget(href) {
   if (!value) return { kind: 'none' }
   if (/^https?:\/\//i.test(value) || /^mailto:/i.test(value)) return { kind: 'external', url: value }
   if (/^file:\/\//i.test(value)) {
-    try {
-      let path = decodeURIComponent(new URL(value).pathname)
-      if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
-      return { kind: 'file', path }
-    } catch {
-      return { kind: 'none' }
-    }
+    // Not `new URL()`: the WHATWG parser rewrites every backslash in a file URL
+    // to "/", so a real folder such as "data (\\srv25) (F:)" became
+    // "data (//srv25) (F:)" and the link opened nothing. Agents also write
+    // file URLs unencoded (spaces, Hebrew, a literal "%"), so each segment is
+    // decoded on its own and kept as written when it is not valid percent-encoding.
+    const rest = value.slice('file://'.length)
+    const start = rest.startsWith('/') ? rest : rest.slice(Math.max(0, rest.indexOf('/')))
+    if (!start.startsWith('/')) return { kind: 'none' }
+    let path = start.split('/').map((segment) => {
+      try {
+        return decodeURIComponent(segment)
+      } catch {
+        return segment
+      }
+    }).join('/')
+    if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1)
+    return { kind: 'file', path }
   }
   if (value.startsWith('/') || value === '~' || value.startsWith('~/')) return { kind: 'file', path: value }
   if (/^[A-Za-z]:[\\/]/.test(value)) return { kind: 'file', path: value }

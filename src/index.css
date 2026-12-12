@@ -239,6 +239,8 @@ h5.message-heading, h6.message-heading { color: var(--text-secondary); }
 .message-inline-code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-control); font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: .92em; unicode-bidi: isolate; }
 .message-file-chip { padding: 0; border: 0; background: transparent; cursor: pointer; font: inherit; color: inherit; }
 .message-file-chip code { display: inline-block; padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-control); color: var(--accent); font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size: .92em; unicode-bidi: isolate; }
+.message-file-chip--failed code { border-color: var(--danger, #d14343); }
+.message-file-chip__error { margin-inline-start: 6px; color: var(--danger, #d14343); font-size: .85em; }
 .message-file-chip:hover code { border-color: var(--accent); }
 .message-file-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 5px; }
 .message-file-chip--failed code { border-color: #d57c6d; color: #d89a8f; }
