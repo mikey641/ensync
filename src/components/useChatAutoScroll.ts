@@ -56,12 +56,16 @@ export function useChatAutoScroll({ chatId, isActive, contentRevision }: UseChat
   }, [applyPolicyEvent])
 
   useLayoutEffect(() => {
+    // Only a different chat jumps to the latest message. A split pane that
+    // merely becomes active (the user clicked a file link or double-clicked
+    // text in it) keeps its scroll position: yanking it to the bottom there
+    // throws away what the user was reading. Tabs mode remounts the pane per
+    // chat, so switching tabs still lands on the latest message.
     const changedChat = identityRef.current !== chatId
-    const becameActive = isActive && !activeRef.current
     identityRef.current = chatId
     activeRef.current = isActive
 
-    if (changedChat || becameActive) applyPolicyEvent({ type: 'activate' })
+    if (changedChat) applyPolicyEvent({ type: 'activate' })
   }, [applyPolicyEvent, chatId, isActive])
 
   useLayoutEffect(() => {
