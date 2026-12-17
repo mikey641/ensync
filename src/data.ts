@@ -450,10 +450,9 @@ const providerNavigationOrder: Provider['id'][] = [
   'ollama',
 ]
 
-// Ensync is a Claude Code wrapper. Every provider list in the app (pickers,
-// settings, usage, fallback order) derives from this, so only Claude appears;
-// older chats that named another provider fall back to Claude.
-export const ENABLED_PROVIDERS: readonly Provider['id'][] = ['claude']
+// Keep the picker, usage panel and fallback preferences aligned with the
+// packaged Host. A provider stays disconnected until the Host verifies it.
+export const ENABLED_PROVIDERS: readonly Provider['id'][] = ['claude', 'codex']
 
 export const defaultProviders: Provider[] = providerNavigationOrder.filter((providerId) => ENABLED_PROVIDERS.includes(providerId)).map((providerId) => {
   const provider = defaultProviderCatalog.find((candidate) => candidate.id === providerId)

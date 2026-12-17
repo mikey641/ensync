@@ -819,7 +819,7 @@ function validateRequest(request) {
   if (!isProviderEnabled(request.provider)) {
     throw new ChatRunError(
       'provider_disabled',
-      `${providerLabel(request.provider)} is turned off on this computer. Ensync runs Claude Code.`,
+      `${providerLabel(request.provider)} is turned off on this computer.`,
       422,
     )
   }

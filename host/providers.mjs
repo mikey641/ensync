@@ -972,9 +972,8 @@ async function inspectProvider(provider) {
 }
 
 /**
- * Providers this Host offers. `ENSYNC_PROVIDERS` is a comma list (the desktop
- * app sets it to `claude`: Ensync is a Claude Code wrapper). Unset means every
- * known provider, which keeps tests and ad-hoc Hosts unchanged.
+ * The desktop Host defaults ENSYNC_PROVIDERS to claude,codex. When unset
+ * in tests or standalone Hosts, every known provider is available for probing.
  */
 export function enabledProviderIds(env = process.env) {
   const raw = typeof env.ENSYNC_PROVIDERS === 'string' ? env.ENSYNC_PROVIDERS.trim() : ''

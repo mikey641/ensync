@@ -1,7 +1,25 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
+import { orderedAutomaticProviders } from './automatic-routing.mjs'
 import { enabledProviderDefinitions, enabledProviderIds, isProviderEnabled, ProviderStatusService } from './providers.mjs'
+
+test('the desktop picker and legacy Claude-only rankings include both default Host providers', async () => {
+  const bootstrap = await readFile(new URL('../desktop/src/host-bootstrap.mjs', import.meta.url), 'utf8')
+  const defaults = bootstrap.match(/process\.env\.ENSYNC_PROVIDERS\s*\|\|=\s*['"]([^'"]+)['"]/)
+  assert.ok(defaults, 'expected the packaged Host to set default providers')
+  const hostIds = enabledProviderDefinitions({ ENSYNC_PROVIDERS: defaults[1] }).map(({ id }) => id).sort()
+  assert.deepEqual(hostIds, ['claude', 'codex'])
+
+  const ts = await import('typescript')
+  const source = await readFile(new URL('../src/data.ts', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } })
+  const { defaultProviders } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+  assert.deepEqual(defaultProviders.map(({ id }) => id).sort(), hostIds)
+  const ranked = orderedAutomaticProviders(defaultProviders, ['claude'])
+  assert.deepEqual(ranked.map(({ id }) => id), ['claude', 'codex'])
+})
 
 test('unset ENSYNC_PROVIDERS keeps every provider', () => {
   assert.equal(enabledProviderIds({}), null)
