@@ -6,6 +6,14 @@ const DEFAULT_MAX_JOBS = 128
 const DEFAULT_MAX_EVENTS = 1_000
 const DEFAULT_MAX_EVENT_CHARACTERS = 2 * 1024 * 1024
 const DEFAULT_FINISHED_TTL_MS = 24 * 60 * 60 * 1_000
+// Live checkpoints rewrite the whole journal synchronously on the Host's main
+// thread. With several chats streaming, a 250 ms cadence over a multi-megabyte
+// journal left no time to answer HTTP, so the app saw the Host as offline.
+const DEFAULT_PERSIST_DELAY_MS = 2_000
+// A restart turns every running job into a terminal or retried one, so only
+// the newest events of a running job are worth keeping on disk. The live
+// in-memory replay buffer stays at maxEvents.
+const DEFAULT_MAX_JOURNAL_EVENTS = 200
 const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{15,127}$/
 const STEER_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/
 const MAX_NAVIGATION_TURN_ID_CHARACTERS = 256
@@ -186,6 +194,8 @@ export class ChatJobService {
   #maxEventCharacters
   #finishedTtlMs
   #journal
+  #persistDelayMs
+  #maxJournalEvents
   #persistTimer = null
   #admit
   #shuttingDown = false
@@ -210,6 +220,8 @@ export class ChatJobService {
     this.#maxEventCharacters = options.maxEventCharacters ?? DEFAULT_MAX_EVENT_CHARACTERS
     this.#finishedTtlMs = options.finishedTtlMs ?? DEFAULT_FINISHED_TTL_MS
     this.#journal = options.journal ?? null
+    this.#persistDelayMs = options.persistDelayMs ?? DEFAULT_PERSIST_DELAY_MS
+    this.#maxJournalEvents = options.maxJournalEvents ?? DEFAULT_MAX_JOURNAL_EVENTS
     this.#admit = options.admit ?? (async () => ({ disposition: 'acquired', lease: null }))
     this.#restorationPromise = this.#restoreJournal()
   }
@@ -1014,7 +1026,7 @@ export class ChatJobService {
       // failure needed for renderer recovery. Persisting its entire live
       // stream forever made every active checkpoint rewrite all prior output.
       events: (job.state === 'running'
-        ? job.events
+        ? job.events.slice(-this.#maxJournalEvents)
         : job.events.filter((event) => ['completed', 'error', 'cancelled'].includes(event.type)).slice(-1)
       ).map(journalSafe),
     }))
@@ -1030,7 +1042,7 @@ export class ChatJobService {
       } catch (error) {
         job.journalFailure = error instanceof Error ? error.message : 'Chat job journal write failed.'
       }
-    }, 250)
+    }, this.#persistDelayMs)
     this.#persistTimer.unref?.()
   }
 

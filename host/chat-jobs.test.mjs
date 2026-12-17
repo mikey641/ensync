@@ -995,6 +995,68 @@ test('a second live Host cannot reconcile or overwrite the first Host journal', 
   assert.throws(() => competing.save([]), ChatJobJournalInUseError)
 })
 
+test('a Host that saved the journal itself still yields when another Host writes it later', async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ensync-chat-journal-refence-'))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'jobs.json')
+  const owner = new ChatJobJournal({ filePath, writer: { instanceId: 'host-a', pid: process.pid } })
+  owner.save([])
+  owner.save([])
+  assert.equal(owner.revision, 2)
+
+  // Another live Host takes the file over; the owner's cached stamp must not
+  // let it skip the writer check and overwrite that Host's jobs.
+  const other = new ChatJobJournal({ filePath, writer: { instanceId: 'host-b', pid: process.pid + 1 } })
+  const envelope = JSON.parse(await readFile(filePath, 'utf8'))
+  const payload = { ...envelope.payload, revision: 7, writer: { instanceId: 'host-b', pid: process.pid } }
+  const checksum = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  await writeFile(filePath, JSON.stringify({ version: 1, checksum, payload }))
+  assert.ok(other)
+  assert.throws(() => owner.save([]), ChatJobJournalInUseError)
+})
+
+test('repeated saves keep a journal that decodes to the latest jobs and revision', async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ensync-chat-journal-roundtrip-'))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const filePath = join(directory, 'jobs.json')
+  const journal = new ChatJobJournal({ filePath })
+  for (let index = 1; index <= 5; index += 1) {
+    journal.save([{ id: JOB_A, note: `save-${index}`, text: 'quote " backslash \\ unicode \u05e9' }])
+  }
+  const reloaded = new ChatJobJournal({ filePath })
+  assert.deepEqual(reloaded.load(), [{ id: JOB_A, note: 'save-5', text: 'quote " backslash \\ unicode \u05e9' }])
+  assert.equal(reloaded.revision, 5)
+})
+
+test('a running job journals only its newest events', async () => {
+  let release
+  const saves = []
+  const service = new ChatJobService({
+    journal: { load: () => [], save: (jobs) => { saves.push(structuredClone(jobs)) } },
+    maxJournalEvents: 5,
+    runLocal: async (_request, options) => {
+      options.onEvent({ type: 'started', at: new Date().toISOString() })
+      for (let index = 0; index < 20; index += 1) {
+        options.onEvent({ type: 'output', text: `chunk-${index}`, at: new Date().toISOString() })
+      }
+      options.onEvent({ type: 'started', at: new Date().toISOString() })
+      await new Promise((resolve) => { release = resolve })
+      return { provider: 'codex', response: 'done' }
+    },
+    runRemote: async () => { throw new Error('not used') },
+  })
+  await service.start({ jobId: JOB_A, kind: 'local', request: { provider: 'codex', prompt: 'continue' } })
+  await waitFor(() => release)
+  const journaled = saves.at(-1)[0].events
+  assert.equal(journaled.length, 5)
+  assert.equal(journaled.at(-2).text, 'chunk-19')
+  const replayed = []
+  service.subscribe(JOB_A, { onEvent: (event) => replayed.push(event), onEnd() {} })
+  assert.ok(replayed.length > 20, 'the live replay buffer keeps every event')
+  release()
+  await waitFor(() => service.get(JOB_A).state === 'completed')
+})
+
 test('frequent live output checkpoints are batched while terminal events remain durable', async () => {
   let release
   let saves = 0
@@ -1004,6 +1066,7 @@ test('frequent live output checkpoints are batched while terminal events remain 
   }
   const service = new ChatJobService({
     journal,
+    persistDelayMs: 250,
     runLocal: async (_request, options) => {
       options.onEvent({ type: 'started', at: new Date().toISOString() })
       for (let index = 0; index < 100; index += 1) {

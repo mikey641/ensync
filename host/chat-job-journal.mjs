@@ -6,6 +6,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname } from 'node:path'
@@ -15,7 +16,20 @@ import { processIsLiveSince } from './process-liveness.mjs'
 const JOURNAL_VERSION = 1
 
 function checksum(payload) {
-  return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+  return checksumText(JSON.stringify(payload))
+}
+
+function checksumText(text) {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+function fileStamp(path) {
+  try {
+    const stats = statSync(path)
+    return `${stats.mtimeMs}:${stats.size}:${stats.ino}`
+  } catch {
+    return null
+  }
 }
 
 function decode(value) {
@@ -59,6 +73,10 @@ export class ChatJobJournal {
     this.stagingPath = `${options.filePath}.staging`
     this.backupPath = `${options.filePath}.backup`
     this.revision = 0
+    // Stamp of the journal file as this instance last wrote it. While the file
+    // still carries that stamp and no staging file exists, nothing else has
+    // written it, so save() can skip re-reading and re-verifying every copy.
+    this.lastWrittenStamp = null
     this.writer = options.writer && typeof options.writer.instanceId === 'string'
       && Number.isInteger(options.writer.pid) && options.writer.pid > 0
       ? { instanceId: options.writer.instanceId, pid: options.writer.pid }
@@ -90,23 +108,27 @@ export class ChatJobJournal {
 
   save(jobs) {
     mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 })
-    const latest = [this.filePath, this.stagingPath, this.backupPath]
-      .map(readCandidate)
-      .filter(Boolean)
-      .sort((left, right) => (right.revision ?? 0) - (left.revision ?? 0))[0]
-    this.#assertWriter(latest)
-    if (Number.isSafeInteger(latest?.revision)) this.revision = Math.max(this.revision, latest.revision)
+    const untouchedSinceOwnWrite = this.lastWrittenStamp !== null
+      && !existsSync(this.stagingPath)
+      && fileStamp(this.filePath) === this.lastWrittenStamp
+    if (!untouchedSinceOwnWrite) {
+      const latest = [this.filePath, this.stagingPath, this.backupPath]
+        .map(readCandidate)
+        .filter(Boolean)
+        .sort((left, right) => (right.revision ?? 0) - (left.revision ?? 0))[0]
+      this.#assertWriter(latest)
+      if (Number.isSafeInteger(latest?.revision)) this.revision = Math.max(this.revision, latest.revision)
+    }
     const payload = {
       revision: this.revision + 1,
       savedAt: new Date().toISOString(),
       ...(this.writer ? { writer: this.writer } : {}),
       jobs,
     }
-    const envelope = JSON.stringify({
-      version: JOURNAL_VERSION,
-      checksum: checksum(payload),
-      payload,
-    })
+    // Serialize the payload once: the checksum covers exactly this text, and
+    // decode() reproduces it with JSON.stringify(JSON.parse(...)).
+    const payloadText = JSON.stringify(payload)
+    const envelope = `{"version":${JOURNAL_VERSION},"checksum":"${checksumText(payloadText)}","payload":${payloadText}}`
     writeFileSync(this.stagingPath, envelope, { encoding: 'utf8', mode: 0o600 })
     try { chmodSync(this.stagingPath, 0o600) } catch { /* Windows ACLs remain user-scoped. */ }
     if (existsSync(this.filePath)) {
@@ -114,6 +136,7 @@ export class ChatJobJournal {
       renameSync(this.filePath, this.backupPath)
     }
     renameSync(this.stagingPath, this.filePath)
+    this.lastWrittenStamp = fileStamp(this.filePath)
     this.revision = payload.revision
     return payload
   }
