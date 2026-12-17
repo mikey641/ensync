@@ -25,6 +25,12 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+// Like the desktop Host, offer and probe only Claude Code and Codex. Without
+// this, the local fallback (used whenever the Host does not answer) probed
+// every known CLI, and the Factory Droid and Junie probes opened browser
+// logins every time the scheduled task ran.
+process.env.ENSYNC_PROVIDERS ||= 'claude,codex'
+
 const DAEMON_DESCRIPTOR_FILENAME = 'ensync-host-daemon-v1.json'
 const USAGE = `Usage:
   ensync-agent run  [--cwd DIR] [--tools LEVEL] [--size TIER] [--prompt TEXT | --prompt-file FILE]
