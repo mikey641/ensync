@@ -7,6 +7,10 @@ description: Durable chat tabs, history, and placement preferences.
 
 Each conversation has a stable ID independent of its open tab. History can reopen a chat without duplicating an existing tab. Closing a tab does not delete the conversation.
 
+Tab names summarize the subject in the user's language. The desktop renderer gives a first request a short local label and can refine it with the explicit “Chat title” line from the normal reply's private Ensync continuation section. No second provider call is made. Previously clipped opening messages can be relabelled locally from the visible task and explicit subject corrections. Existing custom names and imported chat names are preserved. The title is separate from the original messages, workspace key and routing state.
+
+Sidebar and Cmd/Ctrl+K searches use the active project's history, including closed tabs. Keywords may span titles, visible user and agent messages, attachment names and non-redacted notes. File contents and private handoff metadata stay outside the search. Message hits show a highlighted excerpt and open at the matching message in its own pane. The five recent chats limit applies only to an empty jump menu.
+
 Closing the final open tab leaves the workspace empty instead of implicitly creating a replacement conversation. The empty workspace offers an explicit New conversation action, and the empty tab order/active selection persists across relaunch so history remains closed until the user reopens or creates a chat.
 
 The native shell must keep the page origin stable so the versioned `ensync-workspace-snapshot-v3` commit remains available across relaunches. The Electron origin is `ensync://app`; the Host's private ephemeral port is an implementation detail and must never become the renderer's storage origin. Older `ensync-workspace-v2`, `ensync-split-layout-v1`, and `ensync-ui-visibility-v1` values are migration fallbacks only; the checksummed workspace snapshot is canonical.

@@ -2468,3 +2468,27 @@ kbd {
   z-index: 150;
 }
 
+
+/* Search excerpts share the same layout in the sidebar and jump menu. */
+.history-item__copy .conversation-match {
+  color: var(--text-muted);
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: start;
+}
+.conversation-match mark {
+  background: var(--accent-ui-soft);
+  color: var(--accent-ui-strong);
+  border-radius: 2px;
+  font-weight: 650;
+}
+.command-results .conversation-result {
+  min-height: 43px;
+  height: auto;
+  padding-block: 6px;
+}
+.command-results .conversation-result .history-item__copy strong { font-size: 12px; }

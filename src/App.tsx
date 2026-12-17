@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { MatchPreview } from './components/ConversationMatch'
+import { conversationTitle, promptTitle, requestFirstTitle } from './lib/conversationTitle.mjs'
+import { searchConversations, type ConversationMatch } from './lib/conversationSearch.mjs'
+import { revealConversationMatch } from './lib/revealConversationMatch'
 import {
   ArrowDown,
   ArrowRight,
@@ -679,6 +683,7 @@ function normalizeChatModelChoice(chat: Chat): Chat {
   })
   return {
     ...chat,
+    title: conversationTitle({ ...chat, messages }, chat.continuation?.semanticSummary ?? migratedSemanticSummary),
     agentWorkspaceKey: resolveConversationWorkspaceKey(chat),
     model: null,
     sizeTier: isModelSizeTier(chat.sizeTier) ? chat.sizeTier : null,
@@ -1550,7 +1555,7 @@ function App() {
     }
     return options
   }, [activeProject, homeDirectoryPath, nativeRecentProjects, projects])
-  const projectChats = chats.filter((chat) => chat.projectId === activeProject.id)
+  const projectChats = useMemo(() => chats.filter((chat) => chat.projectId === activeProject.id), [activeProject.id, chats])
   const projectChatIds = new Set(projectChats.map((chat) => chat.id))
   const projectTabs = tabs.filter((tab) => projectChatIds.has(tab.chatId))
   const activeTab = projectTabs.find((tab) => tab.id === activeTabId) ?? projectTabs[0]
@@ -2240,14 +2245,15 @@ function App() {
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  const results = useMemo(() => searchConversations(projectChats, search), [projectChats, search])
+  const searchMatches = useMemo(() => new Map(results.map(({ chat, match }) => [chat.id, match])), [results])
   const groupedChats = useMemo(() => {
-    const normalized = search.trim().toLowerCase()
-    const filtered = normalized ? projectChats.filter((chat) => chat.title.toLowerCase().includes(normalized)) : projectChats
+    const filtered = results.map(({ chat }) => chat)
     return ['Today', 'Yesterday', 'Previous 7 days'].map((group) => ({
       group,
       chats: filtered.filter((chat) => chat.group === group),
     }))
-  }, [projectChats, search])
+  }, [results])
 
   const openChat = (chatId: string) => {
     markChatRead(chatId)
@@ -2266,6 +2272,11 @@ function App() {
     setMobileNavOpen(false)
   }
   openChatRef.current = openChat
+
+  const openSearchResult = (chatId: string, match?: ConversationMatch | null) => {
+    openChat(chatId)
+    if (match) revealConversationMatch(chatId, match)
+  }
 
   const createChat = (relativeToTabId = activeTabIdRef.current) => {
     if (!activeProject.id || !activeProject.verified) {
@@ -3143,6 +3154,7 @@ function App() {
           })
       return {
         ...chat,
+        title: conversationTitle({ ...chat, messages }, extractedResponse.semanticSummary),
         subtitle: 'Updated just now',
         messages,
         workspace: result.workspace
@@ -3743,7 +3755,7 @@ function App() {
           ? {
               ...chat,
               agentWorkspaceKey,
-              title: firstMessage ? visibleMessageText(message, attachments).slice(0, 36) : chat.title,
+              title: firstMessage && chat.title === 'New conversation' ? promptTitle(visibleMessageText(message, attachments)) : chat.title,
               subtitle: 'Working now',
               model: null,
               messages: queuedPrompt
@@ -3807,7 +3819,9 @@ function App() {
             providerMode: chatToSend.providerMode ?? 'auto',
           })
         : canResume || !transcript ? prompt : buildTranscriptReplayPrompt(transcript, prompt)
-      const effectivePrompt = basePrompt
+      const effectivePrompt = firstMessage && !continuityCapsuleRequired && !chatToSend.importSource
+        ? requestFirstTitle(basePrompt)
+        : basePrompt
       const requestedModel = null
       const requestedEffort = runPreferences.requestedEffort
       const jobId = `job-${turnId}-${targetProviderId}-${attemptedProviders.length}`
@@ -4840,17 +4854,35 @@ function App() {
           }}
           headerActions={<><button className="icon-button" title="New conversation" onClick={() => createChat()}><Plus size={17} /></button><button className="icon-button close-mobile" onClick={() => setMobileNavOpen(false)}><X size={17} /></button></>}
         >
-          <div className="sidebar-search"><Search size={14} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search conversations…" /></div>
+          <div className="sidebar-search">
+            <Search size={14} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || !search.trim()) return
+                const first = groupedChats.find(group => group.chats.length > 0)?.chats[0]
+                if (first) openSearchResult(first.id, searchMatches.get(first.id))
+              }}
+              placeholder="Search chats and messages…"
+              aria-label="Search chats and messages"
+              dir="auto"
+            />
+          </div>
           <div className="chat-history">
             {groupedChats.map(({ group, chats: groupChats }) => groupChats.length > 0 && (
               <section className="history-group" key={group}>
                 <div className="history-group__label">{group}</div>
                 {groupChats.map((chat) => {
+                  const match = searchMatches.get(chat.id)
                   const provider = providerForChat(executionProviders, chat, fallbackProviderOrder, inFlightRuns[chat.id])
                   return (
-                    <button className={`history-item ${activeChat?.id === chat.id ? 'history-item--active' : ''}`} key={chat.id} onClick={() => openChat(chat.id)}>
+                    <button className={`history-item ${activeChat?.id === chat.id ? 'history-item--active' : ''}`} key={chat.id} onClick={() => openSearchResult(chat.id, match)}>
                       <ProviderMark provider={provider} small />
-                      <span className="history-item__copy"><strong dir="auto">{chat.title}</strong><small dir="auto">{chat.subtitle}</small></span>
+                      <span className="history-item__copy">
+                        <strong dir="auto" title={chat.title}>{chat.title}</strong>
+                        {match ? <MatchPreview match={match} /> : <small dir="auto">{chat.subtitle}</small>}
+                      </span>
                       {chat.pinned && <span className="pin">•</span>}
                     </button>
                   )
@@ -5128,7 +5160,7 @@ function App() {
         onStartAiRepair={startSupportRepair}
         onClose={() => setSupportOpen(false)}
       /></div></div>}
-      {commandOpen && <CommandPalette chats={projectChats} onOpenChat={(id) => { openChat(id); setCommandOpen(false) }} onNew={() => { createChat(); setCommandOpen(false) }} onSettings={() => { setSettingsOpen(true); setCommandOpen(false) }} onClose={() => setCommandOpen(false)} />}
+      {commandOpen && <CommandPalette chats={projectChats} onOpenChat={(id, match) => { openSearchResult(id, match); setCommandOpen(false) }} onNew={() => { createChat(); setCommandOpen(false) }} onSettings={() => { setSettingsOpen(true); setCommandOpen(false) }} onClose={() => setCommandOpen(false)} />}
     </div>
   )
 }
@@ -5541,7 +5573,7 @@ function ConversationPane({
       </div>
 
       <div className="message-scroll-shell">
-        <div className="message-scroll" ref={messageScrollRef} onScroll={onMessageScroll}>
+        <div className="message-scroll" data-transcript={chat.id} ref={messageScrollRef} onScroll={onMessageScroll}>
           <ChatContextHeader chat={chat} />
           <div className="message-column" ref={messageColumnRef}>
           {chat.messages.length === 0 ? (
@@ -5550,12 +5582,12 @@ function ConversationPane({
             chat.messages.map((message) => {
               const messageProvider = providers.find((item) => item.id === message.provider) ?? provider
               return message.role === 'user' ? (
-                <div className="message message--user" key={message.id}>
+                <div className="message message--user" key={message.id} data-message-id={message.id}>
                   <div className="message__avatar user-avatar">MH</div>
                   <div className="message__body"><div className="message__meta"><strong>You</strong><span>{message.time}{remoteQueuedIds.has(message.id) ? ' · queued on Ensync Host' : (message as { steeredInto?: string }).steeredInto ? ' · sent to the running turn' : message.deliveryStatus === 'queued' ? ` · queued ${queuedPrompts.findIndex((item) => item.turnId === message.turnId) + 1}` : message.deliveryStatus === 'failed' ? ' · run failed' : message.deliveryStatus === 'cancelled' ? ' · stopped' : message.deliveryStatus === 'interrupted' ? ' · interrupted' : message.deliveryStatus === 'transferred' ? ' · transferred to active run' : ''}</span></div>{isLongMessageContent(message.content) ? <MessageContent content={message.content} collapsible projectPath={typeof window.ensyncDesktop?.openPath === 'function' ? projectPath : undefined} onOpenFile={onOpenFile} /> : typeof window.ensyncDesktop?.openPath === 'function' ? <MessageContent content={message.content} projectPath={projectPath} /> : <MessageContent content={message.content} onOpenFile={onOpenFile} />}{message.attachments && message.attachments.length > 0 && <div className="message-attachments">{message.attachments.map((attachment) => <span key={attachment.path} title={attachment.path}><Paperclip size={12} />{attachment.name}</span>)}</div>}<div className="message-actions"><CopyTextButton text={message.content} label="Copy message" /></div></div>
                 </div>
               ) : (
-                <div className="message message--agent" key={message.id}>
+                <div className="message message--agent" key={message.id} data-message-id={message.id}>
                   <ProviderMark provider={messageProvider} />
                   <div className="message__body"><div className="message__meta"><strong>{messageProvider.name}</strong><span>{message.time}</span></div>{message.executionTarget && <div className="message__run-meta"><TerminalSquare size={11} /> {message.model ?? 'Model not reported by CLI'}{message.sizeTier ? ` · ${modelSizeLabel(message.sizeTier)}` : ' · Provider default'} · {message.executionTarget} · {message.sessionResumable ? 'session resumable' : 'new handoff next turn'}</div>}{message.notes && message.notes.length > 0 && <div className="provider-live-notes provider-live-notes--kept" aria-label="Provider notes">{message.notes.map((note, index) => <ProviderNoteCard key={index} note={note} provider={providers.find((item) => item.id === note.provider) ?? messageProvider} projectPath={projectPath} onOpenFile={onOpenFile} />)}</div>}{isLongMessageContent(message.content) ? <MessageContent content={message.content} collapsible projectPath={typeof window.ensyncDesktop?.openPath === 'function' ? projectPath : undefined} onOpenFile={onOpenFile} /> : typeof window.ensyncDesktop?.openPath === 'function' ? <MessageContent content={message.content} projectPath={projectPath} /> : <MessageContent content={message.content} onOpenFile={onOpenFile} />}<div className="message-actions"><CopyTextButton text={message.content} label="Copy message" /></div></div>
                 </div>
@@ -7976,17 +8008,46 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
   )
 }
 
-function CommandPalette({ chats, onOpenChat, onNew, onSettings, onClose }: { chats: Chat[]; onOpenChat: (id: string) => void; onNew: () => void; onSettings: () => void; onClose: () => void }) {
+function CommandPalette({ chats, onOpenChat, onNew, onSettings, onClose }: { chats: Chat[]; onOpenChat: (id: string, match: ConversationMatch | null) => void; onNew: () => void; onSettings: () => void; onClose: () => void }) {
   const [query, setQuery] = useState('')
-  const filtered = chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase())).slice(0, 5)
+  const filtered = useMemo(() => {
+    const results = searchConversations(chats, query)
+    return query.trim() ? results : results.slice(0, 5)
+  }, [chats, query])
   return (
     <div className="command-backdrop" onMouseDown={onClose}>
       <div className="command-palette" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="command-input"><Search size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations…" /><kbd>esc</kbd></div>
+        <div className="command-input">
+          <Search size={18} />
+          <input
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing && query.trim() && filtered[0]) {
+                onOpenChat(filtered[0].chat.id, filtered[0].match)
+              }
+            }}
+            placeholder="Search chats and messages…"
+            aria-label="Search chats and messages"
+            dir="auto"
+          />
+          <kbd>esc</kbd>
+        </div>
         <div className="command-results">
           {!query && <><span className="command-label">QUICK ACTIONS</span><button onClick={onNew}><Plus size={16} /><span>New conversation</span><kbd>Ctrl/⌘ T</kbd></button><button onClick={onSettings}><Settings size={16} /><span>Open preferences</span><kbd>Ctrl/⌘ ,</kbd></button></>}
           <span className="command-label">CONVERSATIONS</span>
-          {filtered.map((chat) => <button key={chat.id} onClick={() => onOpenChat(chat.id)}><History size={15} /><span dir="auto">{chat.title}</span><small dir="auto">{chat.subtitle}</small></button>)}
+          {filtered.map(({ chat, match }) => (
+            <button className="conversation-result" key={chat.id} onClick={() => onOpenChat(chat.id, match)}>
+              <History size={15} />
+              <span className="history-item__copy">
+                <strong dir="auto">{chat.title}</strong>
+                {match && <MatchPreview match={match} />}
+              </span>
+              {!match && <small dir="auto">{chat.subtitle}</small>}
+            </button>
+          ))}
+          {filtered.length === 0 && <div className="no-results">No conversations found.</div>}
         </div>
         <div className="command-footer"><span>Choose a visible result to open it</span><span className="command-brand"><Command size={12} /> Ensync</span></div>
       </div>
