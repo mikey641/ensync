@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { extname } from 'node:path'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 import { finalCodexResponse } from './codex-response.mjs'
 import { JsonEventRepairTracker } from './json-event-repair.mjs'
 
@@ -140,14 +140,11 @@ class CodexLiveSession {
 
   async run() {
     const startedAt = Date.now()
-    const invocation = commandInvocation(this.input.executable, ['app-server'], this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, ['app-server'], {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
     this.onEvent?.({
       type: 'started',
       provider: 'codex',

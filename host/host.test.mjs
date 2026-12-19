@@ -125,6 +125,13 @@ test('a transient Claude loggedIn:false is re-checked before it is reported', as
 
 test('auth parsers only accept explicit CLI authentication signals', () => {
   const baseResult = { exitCode: 0, stderr: '', timedOut: false, error: null }
+  assert.equal(parseCodexAuthentication({ ...baseResult, stderr: 'Not logged in' }).state, 'not_authenticated')
+  assert.equal(parseCodexAuthentication({ ...baseResult, stderr: 'Logged in using ChatGPT' }).method, 'ChatGPT login')
+  assert.equal(parseCodexAuthentication({ ...baseResult, stderr: 'Logged in using an API key\nChatGPT is available' }).method, 'CLI login')
+  const failedProbe = parseCodexAuthentication({ ...baseResult, exitCode: 1, stderr: 'untrusted CLI error text' })
+  assert.equal(failedProbe.state, 'unavailable')
+  assert.match(failedProbe.reason, /exited with code 1/)
+  assert.doesNotMatch(failedProbe.reason, /untrusted/)
   assert.equal(
     parseCodexAuthentication({ ...baseResult, stdout: 'Logged in using ChatGPT' }).state,
     'authenticated',

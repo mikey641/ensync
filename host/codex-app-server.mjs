@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { cleanOutput, commandInvocation, subscriptionEnvironment } from './command.mjs'
+import { cleanOutput, spawnCommand, subscriptionEnvironment } from './command.mjs'
 
 const REQUEST_IDS = new Set([1, 2, 3])
 
@@ -164,14 +163,11 @@ export function parseCodexAppServerProbe(responses, checkedAt = new Date().toISO
 export function probeCodexAppServer(executable, options = {}) {
   const timeoutMs = options.timeoutMs ?? 6_000
   const env = options.env ?? subscriptionEnvironment()
-  const invocation = commandInvocation(executable, ['app-server'], env)
 
   return new Promise((resolve) => {
-    const child = spawn(invocation.executable, invocation.args, {
+    const child = spawnCommand(executable, ['app-server'], {
       env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
     })
     const responses = {}
     let stderr = ''

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { commandInvocation, subscriptionEnvironment } from './command.mjs'
+import { spawnCommand, subscriptionEnvironment } from './command.mjs'
 
 // The Copilot CLI, running as an SDK server over stdio, exposes the account's
 // AI-credit quota through the `account.getQuota` RPC (verified live on this
@@ -98,11 +98,6 @@ export function probeCopilotUsage(executable, checkedAt = new Date().toISOString
   const timeoutMs = options.timeoutMs ?? 8_000
   const env = copilotUserEnvironment(options.env ?? process.env)
   const spawnProcess = options.spawnProcess ?? spawn
-  const invocation = commandInvocation(
-    executable,
-    ['--headless', '--no-auto-update', '--stdio', '--log-level', 'none'],
-    env,
-  )
 
   return new Promise((resolve) => {
     let child
@@ -173,12 +168,10 @@ export function probeCopilotUsage(executable, checkedAt = new Date().toISOString
     const timer = setTimeout(fail, timeoutMs)
 
     try {
-      child = spawnProcess(invocation.executable, invocation.args, {
+      child = spawnCommand(executable, ['--headless', '--no-auto-update', '--stdio', '--log-level', 'none'], {
         env,
-        shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      })
+      }, spawnProcess)
       child.stdout.on('data', readFrames)
       child.stderr.on('data', () => { /* quota accepted only from the bounded JSON-RPC response */ })
       child.on('error', fail)

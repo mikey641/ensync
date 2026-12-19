@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { commandInvocation, subscriptionEnvironment } from './command.mjs'
+import { spawnCommand, subscriptionEnvironment } from './command.mjs'
 
 const MAX_FRAME_BYTES = 64 * 1024
 const MIN_PROTOCOL_VERSION = 2
@@ -88,11 +88,6 @@ export function probeCopilotAuthentication(executable, checkedAt = new Date().to
   const timeoutMs = options.timeoutMs ?? 8_000
   const env = copilotUserEnvironment(options.env ?? process.env)
   const spawnProcess = options.spawnProcess ?? spawn
-  const invocation = commandInvocation(
-    executable,
-    ['--headless', '--no-auto-update', '--stdio', '--log-level', 'none'],
-    env,
-  )
 
   return new Promise((resolve) => {
     let child
@@ -198,12 +193,10 @@ export function probeCopilotAuthentication(executable, checkedAt = new Date().to
     }, timeoutMs)
 
     try {
-      child = spawnProcess(invocation.executable, invocation.args, {
+      child = spawnCommand(executable, ['--headless', '--no-auto-update', '--stdio', '--log-level', 'none'], {
         env,
-        shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      })
+      }, spawnProcess)
       child.stdout.on('data', readFrames)
       child.stderr.on('data', () => {
         // Authentication is accepted only from the bounded JSON-RPC response.

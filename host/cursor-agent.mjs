@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 
 // Pinned per Step 0 verification against the installed Cursor Agent CLI
 // (cursor-agent 2026.08.04-aaa8809), read from its own bundled sources rather
@@ -227,14 +227,11 @@ class CursorAgentSession {
       sessionId: this.input.sessionId ?? null,
       model: this.input.model ?? null,
     })
-    const invocation = commandInvocation(this.input.executable, args, this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, args, {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
     this.onEvent?.({
       type: 'started',
       provider: 'cursor',

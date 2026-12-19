@@ -351,6 +351,7 @@ export function createEnsyncHost(options = {}) {
     preferencesPath: options.connectorPreferencesPath,
   })
   const terminalLauncher = options.terminalLauncher ?? launchTerminalCommand
+  const manualTerminal = process.platform === 'win32' ? 'PowerShell' : 'a terminal'
   const automaticUpdateLaunches = new Map()
   const providerUpdateLaunches = new Map()
   const projectIsolation = options.projectIsolationService ?? new ProjectIsolationService({
@@ -1620,7 +1621,7 @@ export function createEnsyncHost(options = {}) {
             started: false,
             launchMode: 'manual',
             command,
-            message: 'Run this command in a terminal, then refresh provider status.',
+            message: `Run this command in ${manualTerminal}, then refresh provider status.`,
           }, origin)
         }
 
@@ -1645,7 +1646,7 @@ export function createEnsyncHost(options = {}) {
         }
         const connectMessage = connectMessages[id] ?? ((started) => started
           ? 'Login opened in a terminal. Complete it there, then Ensync can refresh the status.'
-          : 'Automatic launch was unavailable. Run the shown command in a terminal.')
+          : `Automatic launch was unavailable. Run the shown command in ${manualTerminal}.`)
         return sendJson(response, 200, {
           ...launch,
           command,
@@ -1700,7 +1701,7 @@ export function createEnsyncHost(options = {}) {
             launchMode: 'manual',
             command,
             previousVersion: provider.version,
-            message: 'Run this official self-update command in a terminal, then refresh provider status.',
+            message: `Run this official self-update command in ${manualTerminal}, then refresh provider status.`,
           }, origin)
         }
         if (chatJobs.hasRunningJobs() || chats.hasRunningRuns?.()) {
@@ -1748,7 +1749,7 @@ export function createEnsyncHost(options = {}) {
           previousVersion: provider.version,
           message: launch.started
             ? 'Update opened in a terminal. Let it finish, then check again so Ensync can read the installed version.'
-            : 'Automatic launch was unavailable. Run the shown official self-update command in a terminal.',
+            : `Automatic launch was unavailable. Run the shown official self-update command in ${manualTerminal}.`,
         }, origin)
       }
 

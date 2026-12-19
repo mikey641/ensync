@@ -379,14 +379,31 @@ export function describeProcessExit(processName, result = {}) {
   return `${label} stopped without reporting an exit code`
 }
 
-export function commandInvocation(executable, args, env = process.env) {
-  const isWindowsScript = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(executable)
-  return isWindowsScript
-    ? {
-        executable: env.ComSpec ?? env.COMSPEC ?? 'cmd.exe',
-        args: ['/d', '/s', '/c', `""${executable}" ${args.map((arg) => `"${arg.replaceAll('"', '""')}"`).join(' ')}"`],
-      }
-    : { executable, args }
+export function commandInvocation(executable, args, env = process.env, platform = process.platform) {
+  if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(executable)) return { executable, args }
+  // cmd /s /c strips the outer quotes. Keep the executable and each argument
+  // quoted inside them, including when the npm prefix contains spaces or &.
+  const parts = [executable, ...args].map((value) => {
+    if (/[\r\n\0]/.test(value)) throw new TypeError('Invalid multiline argument for a Windows command script.')
+    return `"${value.replaceAll('"', '""').replace(/(\\+)$/, '$1$1')}"`
+  })
+  return {
+    executable: env.ComSpec || env.COMSPEC || 'cmd.exe',
+    args: ['/d', '/v:off', '/s', '/c', `"${parts.join(' ')}"`],
+    windowsVerbatimArguments: true,
+  }
+}
+
+// Node's default Windows argv quoting adds backslashes around an already
+// quoted cmd.exe command. All probes and streaming runners must agree here.
+export function spawnCommand(executable, args, options, spawnProcess = spawn) {
+  const invocation = commandInvocation(executable, args, options.env)
+  return spawnProcess(invocation.executable, invocation.args, {
+    ...options,
+    shell: false,
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments ?? false,
+  })
 }
 
 function executableExtensions(platform, env) {
@@ -487,7 +504,6 @@ export function runProcess(executable, args, options = {}) {
   const env = options.env ?? subscriptionEnvironment()
   const maxCaptureBytes = options.maxCaptureBytes ?? MAX_CAPTURE_BYTES
   const hasInput = typeof options.input === 'string'
-  const invocation = commandInvocation(executable, args, env)
   const killProcessTree = options.killProcessTree === true
   const processTreePlatform = options.processTreePlatform ?? process.platform
   const processTreeOptions = {
@@ -522,13 +538,11 @@ export function runProcess(executable, args, options = {}) {
     let treeSampleTimer = null
     let treeSampleInFlight = null
 
-    const child = spawn(invocation.executable, invocation.args, {
+    const child = spawnCommand(executable, args, {
       cwd: options.cwd,
       env,
-      shell: false,
       stdio: [hasInput ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       detached: killProcessTree && processTreePlatform !== 'win32',
-      windowsHide: true,
     })
     const untrackChild = trackLiveChild(child, killProcessTree && processTreePlatform !== 'win32')
 

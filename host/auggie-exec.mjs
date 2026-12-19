@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 
 // Pinned per the Step 1 verification recorded in docs/providers/auggie.md, against the
 // installed Augment Auggie CLI (`auggie --version` -> "0.34.0 (commit 81042879)").
@@ -239,14 +239,11 @@ class AuggieExecSession {
   async run() {
     const startedAt = Date.now()
     const args = auggieSessionArguments(this.input)
-    const invocation = commandInvocation(this.input.executable, args, this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, args, {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
 
     // The prompt is written BEFORE anything else, deliberately and synchronously.
     // Auggie abandons stdin if the first chunk has not landed within

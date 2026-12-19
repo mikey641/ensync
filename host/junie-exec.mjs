@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 
 // Pinned per the Step 1 verification recorded in docs/providers/junie.md, against the
 // installed JetBrains Junie CLI (`junie --version` -> "Junie version: 26.8.3 (2548.5)").
@@ -175,14 +175,11 @@ class JunieExecSession {
   async run() {
     const startedAt = Date.now()
     const args = junieSessionArguments(this.input)
-    const invocation = commandInvocation(this.input.executable, args, this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, args, {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
     this.onEvent?.({
       type: 'started',
       provider: 'junie',

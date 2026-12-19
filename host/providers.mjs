@@ -525,16 +525,6 @@ export function parseCodexAuthentication(result, checkedAt = now()) {
       checkedAt,
     )
   }
-  if (result.exitCode === 0 && lower.includes('logged in')) {
-    return {
-      state: 'authenticated',
-      method: lower.includes('chatgpt') ? 'ChatGPT login' : 'CLI login',
-      reason: 'Codex CLI reports an active login.',
-      source: 'cli',
-      checkedAt,
-      exactPlan: null,
-    }
-  }
   if (lower.includes('not logged in') || lower.includes('not authenticated')) {
     return {
       state: 'not_authenticated',
@@ -544,6 +534,20 @@ export function parseCodexAuthentication(result, checkedAt = now()) {
       checkedAt,
       exactPlan: null,
     }
+  }
+  const loginLine = output.match(/^\s*logged in\b[^\r\n]*/im)?.[0]
+  if (result.exitCode === 0 && loginLine) {
+    return {
+      state: 'authenticated',
+      method: /\bchatgpt\b/i.test(loginLine) ? 'ChatGPT login' : 'CLI login',
+      reason: 'Codex CLI reports an active login.',
+      source: 'cli',
+      checkedAt,
+      exactPlan: null,
+    }
+  }
+  if (Number.isInteger(result.exitCode) && result.exitCode !== 0) {
+    return unavailableAuthentication(`Codex login status exited with code ${result.exitCode}. Run "codex login status" in a terminal to see the CLI error.`, checkedAt)
   }
   return unavailableAuthentication('Codex returned no recognized authentication status.', checkedAt)
 }

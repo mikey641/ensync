@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 
 // Pinned per the Step 1 verification recorded in docs/providers/kimi.md, against the
 // installed Kimi Code CLI (`kimi --version` -> 0.34.0). The binary ships its own
@@ -143,14 +143,11 @@ class KimiExecSession {
   async run() {
     const startedAt = Date.now()
     const args = kimiSessionArguments(this.input)
-    const invocation = commandInvocation(this.input.executable, args, this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, args, {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
     this.onEvent?.({
       type: 'started',
       provider: 'kimi',

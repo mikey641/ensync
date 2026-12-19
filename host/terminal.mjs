@@ -11,9 +11,7 @@ function powershellQuote(value) {
 
 export function displayCommand(executable, args, platform = process.platform) {
   if (platform === 'win32') {
-    return [executable, ...args]
-      .map((part) => (/\s|"/.test(part) ? `"${part.replaceAll('"', '\\"')}"` : part))
-      .join(' ')
+    return `& ${[executable, ...args].map(powershellQuote).join(' ')}`
   }
   return [executable, ...args].map(posixQuote).join(' ')
 }
@@ -35,21 +33,26 @@ async function launchMac(executable, args) {
   }
 }
 
+export function windowsTerminalScript(executable, args) {
+  // Start-Process joins its arguments into one string. Preserve the exact
+  // PowerShell command across both parsers, including quotes and Unicode.
+  const command = displayCommand(executable, args, 'win32')
+  const encoded = Buffer.from(command, 'utf16le').toString('base64')
+  return `Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -NoExit -EncodedCommand ${encoded}' -ErrorAction Stop`
+}
+
 async function launchWindows(executable, args) {
-  const cliCommand = `& ${powershellQuote(executable)} ${args.map(powershellQuote).join(' ')}`.trim()
-  const script = [
-    '$ensyncArgs = @("-NoExit", "-Command",',
-    `${powershellQuote(cliCommand)})`,
-    'Start-Process -FilePath "powershell.exe" -ArgumentList $ensyncArgs',
-  ].join(' ')
-  const result = await runProcess('powershell.exe', ['-NoProfile', '-Command', script], {
-    timeoutMs: 8_000,
+  const script = windowsTerminalScript(executable, args)
+  const result = await runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    // A cold PowerShell can take tens of seconds to start on Windows.
+    // This bounds only Start-Process, never the interactive login or update.
+    timeoutMs: 45_000,
   })
   if (result.exitCode === 0) return { started: true, launchMode: 'terminal' }
   return {
     started: false,
     launchMode: 'manual',
-    reason: result.stderr || 'Windows PowerShell could not open a login window.',
+    reason: result.timedOut ? 'Windows PowerShell took too long to start.' : 'Windows PowerShell could not open a terminal.',
   }
 }
 

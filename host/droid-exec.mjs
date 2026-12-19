@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { extname } from 'node:path'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 import {
   DROID_DECLINE_OUTCOME,
   ProviderQuestionRegistry,
@@ -275,14 +275,11 @@ class DroidExecSession {
   async run() {
     const startedAt = Date.now()
     const args = droidSessionArguments()
-    const invocation = commandInvocation(this.input.executable, args, this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, args, {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
     this.onEvent?.({
       type: 'started',
       provider: 'droid',

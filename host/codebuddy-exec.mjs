@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { realpath } from 'node:fs/promises'
-import { commandInvocation } from './command.mjs'
+import { spawnCommand } from './command.mjs'
 
 // Pinned per Step 0 verification against the installed CodeBuddy Code CLI
 // (@tencent-ai/codebuddy-code 2.133.1), driven as
@@ -230,14 +230,11 @@ class CodebuddyExecSession {
     const startedAt = Date.now()
     const containment = this.input.containment ?? null
     const args = codebuddyArguments(this.input, containment)
-    const invocation = commandInvocation(this.input.executable, args, this.input.env)
-    this.#child = this.spawnProcess(invocation.executable, invocation.args, {
+    this.#child = spawnCommand(this.input.executable, args, {
       cwd: this.input.projectPath,
       env: this.input.env,
-      shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    }, this.spawnProcess)
     this.onEvent?.({
       type: 'started',
       provider: 'codebuddy',
