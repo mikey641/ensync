@@ -54,6 +54,10 @@ jobs:
             throw 'version must be a semantic version such as 0.1.0-beta.1'
           }
           npm --prefix desktop version --no-git-tag-version --allow-same-version $env:ENSYNC_PRODUCT_VERSION
+          $channel = if (($env:ENSYNC_PRODUCT_VERSION -split '\+')[0].Contains('-')) { 'beta' } else { 'stable' }
+          "ENSYNC_BUILD_CHANNEL=$channel" >> $env:GITHUB_ENV
+      - name: Verify Windows CLI launching
+        run: node --test host/windows-command.test.mjs
       - name: Run host tests
         if: ${{ inputs.run_host_tests }}
         # 129 host test files in parallel exhaust the Windows runner's memory
