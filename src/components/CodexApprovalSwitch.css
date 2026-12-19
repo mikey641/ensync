@@ -1,0 +1,36 @@
+.composer__toolbar .codex-approval[aria-checked="true"] {
+  color: var(--text-primary);
+  background: color-mix(in srgb, #e2a134 18%, transparent);
+  border-color: #bf862a;
+  opacity: 1;
+}
+.composer__toolbar .codex-approval[aria-checked="true"] svg { color: #bf862a; }
+.conversation .composer__context-actions:has(.codex-approval) {
+  grid-template-columns: 27px repeat(3, minmax(0, 1fr));
+}
+.codex-approval-dialog {
+  width: min(410px, calc(100vw - 32px));
+  margin: auto;
+  padding: 22px;
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  color: var(--text-primary);
+  background: var(--surface-elevated);
+  box-shadow: 0 18px 64px #0003;
+}
+.codex-approval-dialog::backdrop { background: #09150e66; }
+.codex-approval-dialog h2 { margin: 0; font-size: 17px; }
+.codex-approval-dialog p { margin: 12px 0; line-height: 1.5; font-size: 13px; }
+.codex-approval-dialog__chat { font-weight: 600; overflow-wrap: anywhere; }
+.codex-approval-dialog form > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.codex-approval-dialog button {
+  padding: 8px 14px;
+  font-size: 13px;
+  border: 1px solid var(--border-default);
+  border-radius: 20px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.codex-approval-dialog button:last-child { background: #86510a; color: white; }
+.codex-approval-dialog button:disabled { opacity: .55; cursor: not-allowed; }

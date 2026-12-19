@@ -233,7 +233,7 @@ export class ChatJobService {
     }
   }
 
-  async start(input) {
+  async start(input, codexGrant = null) {
     await this.ready()
     if (!input || typeof input !== 'object') {
       throw new ChatJobError('invalid_chat_job', 'A chat job request is required.', 400)
@@ -284,6 +284,7 @@ export class ChatJobService {
       key,
       hash,
       controller.signal,
+      codexGrant,
     ))
     this.#pendingStarts.set(id, { requestHash: hash, promise: starting, controller })
     try {
@@ -293,7 +294,7 @@ export class ChatJobService {
     }
   }
 
-  async #startNew(input, key, hash, signal) {
+  async #startNew(input, key, hash, signal, codexGrant) {
     const startedAt = this.#now()
     const admission = await this.#admit(
       input,
@@ -318,6 +319,8 @@ export class ChatJobService {
       id: input.jobId,
       kind: input.kind,
       request: input.request,
+      // Deliberately outside request, public snapshots and the job journal.
+      codexGrant: input.kind === 'local' && input.request.provider === 'codex' ? codexGrant : null,
       requestKey: key,
       requestHash: hash,
       state: 'running',
@@ -452,9 +455,12 @@ export class ChatJobService {
     this.#flushPersist()
   }
 
-  async steer(jobId, input) {
+  async steer(jobId, input, ownerId = null) {
     const job = this.#jobs.get(assertJobId(jobId))
     if (!job) throw new ChatJobError('chat_job_not_found', 'That chat job is no longer available.', 404, true)
+    if (job.codexGrant && job.codexGrant.ownerId !== ownerId) {
+      throw new ChatJobError('live_steer_unavailable', 'Only the desktop running this auto-approved turn can add instructions. Wait for it to finish.', 409, false)
+    }
     const identity = steerDeliveryIdentity(input)
     const existing = job.steerDeliveries.get(identity.key)
     if (existing) {
@@ -590,6 +596,7 @@ export class ChatJobService {
           if (job.kind === 'local') {
             result = await this.#runLocal(job.request, {
               liveTurnId: job.id,
+              canAutoApproveCodex: job.request.provider === 'codex' ? job.codexGrant?.active : undefined,
               turnId: job.navigationTurnId,
               signal: job.controller.signal,
               preAcquiredWorkspaceLease: job.workspaceLease,
@@ -665,6 +672,7 @@ export class ChatJobService {
                 code: 'auto_continuation',
                 at: this.#now(),
               })
+              job.codexGrant = null
               job.request = { ...job.request, provider: nextProvider, sessionId: null }
               continue
             }
@@ -698,6 +706,7 @@ export class ChatJobService {
           // session on the same or next provider if the worktree is clean.
           if (
             attempt < MAX_AUTO_CONTINUATIONS
+            && !job.codexGrant // A clean Git tree cannot rule out effects in other applications.
             && runPayload.code === 'invalid_cli_output'
             && isClean
           ) {
@@ -856,7 +865,8 @@ export class ChatJobService {
       const job = {
         id: item.id,
         kind: item.kind,
-        request: item.request ?? null,
+        requiresReview: item.requiresReview === true,
+        request: item.requiresReview === true ? null : item.request ?? null,
         requestKey: null,
         requestHash: item.requestHash,
         projectPath: item.projectPath ?? null,
@@ -889,7 +899,7 @@ export class ChatJobService {
       if (job.state !== 'running') continue
       job.state = 'failed'
       job.finishedAt = this.#now()
-      const worktreeClean = this.#checkWorktreeClean && job.projectPath && job.workspaceKey
+      const worktreeClean = !job.requiresReview && this.#checkWorktreeClean && job.projectPath && job.workspaceKey
         ? await this.#checkWorktreeClean({ projectPath: job.projectPath, workspaceKey: job.workspaceKey })
         : false
       const recorded = journalSafe(worktreeClean ? {
@@ -1012,9 +1022,10 @@ export class ChatJobService {
       id: job.id,
       kind: job.kind,
       requestHash: job.requestHash,
-      // Persist the full request for running jobs so they can be auto-retried
-      // after a host restart. Completed/failed jobs don't need it.
-      request: job.state === 'running' ? job.request : null,
+      // An approved command may have acted outside Git. Keep the idempotency
+      // record, but never persist a replayable prompt for such a turn.
+      ...(job.state === 'running' && job.codexGrant ? { requiresReview: true } : {}),
+      request: job.state === 'running' && !job.codexGrant ? job.request : null,
       projectPath: job.request?.projectPath ?? null,
       workspaceKey: job.request?.workspaceKey ?? null,
       state: job.state,

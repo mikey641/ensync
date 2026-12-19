@@ -1534,6 +1534,7 @@ export class ChatRunService {
         // runner uses (no `experimentalApi: true`), so it was not pinned here. Do not guess.
         const result = await this.#codexLiveTurns.run({
           id: options.liveTurnId,
+          canAutoApprove: options.canAutoApproveCodex,
           executable: provider.executable,
           projectPath: executionProjectPath,
           prompt: executionRequest.prompt,

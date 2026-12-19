@@ -1388,7 +1388,23 @@ export function createEnsyncHost(options = {}) {
 
       if (request.method === 'POST' && url.pathname === '/api/chat/jobs') {
         const body = await readJsonBody(request)
-        const admission = await chatJobs.start(body)
+        // Only this authenticated desktop route can supply a live grant. A
+        // provider request, phone job or recovered journal cannot mint one.
+        let codexGrant = null
+        if (body?.navigation?.codexAutoApprove === true) {
+          const ownerId = request.headers['x-ensync-owner']
+          const { nativeWorkspaceId, projectId, chatId, turnId } = body.navigation
+          const key = body.request?.workspaceKey
+          if (!authToken || !daemonLeases || !ownerId || !daemonLeases.has(ownerId)
+            || body.kind !== 'local' || body.request?.provider !== 'codex'
+            || ![nativeWorkspaceId, projectId, chatId, turnId, body.request.projectPath]
+              .every((value) => typeof value === 'string' && value.trim())
+            || (key !== `conversation:${chatId}` && key !== `[object Object]:${chatId}`)) {
+            throw new ChatJobError('invalid_codex_approval_scope', 'Auto-approval requires a local Codex chat in the desktop app.', 403)
+          }
+          codexGrant = { ownerId, active: () => daemonLeases.has(ownerId) }
+        }
+        const admission = await chatJobs.start(body, codexGrant)
         return sendJson(response, admission.disposition === 'started' ? 202 : 200, admission, origin)
       }
 
@@ -1421,7 +1437,7 @@ export function createEnsyncHost(options = {}) {
       if (request.method === 'POST' && chatJobSteerMatch) {
         const jobId = decodeURIComponent(chatJobSteerMatch[1])
         const body = await readJsonBody(request)
-        const delivery = await chatJobs.steer(jobId, body)
+        const delivery = await chatJobs.steer(jobId, body, request.headers['x-ensync-owner'])
         return sendJson(response, 200, { job: chatJobs.get(jobId), delivery }, origin)
       }
 

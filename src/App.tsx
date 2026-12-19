@@ -259,6 +259,7 @@ import {
   type ProviderQuestionAnswerPayload,
 } from './lib/providerQuestions.mjs'
 import { ProviderQuestionCard } from './components/ProviderQuestionCard'
+import { CodexApprovalSwitch } from './components/CodexApprovalSwitch'
 import {
   activeTabIdAfterClose,
   insertNewConversationTab,
@@ -948,6 +949,10 @@ function useFloatingMenuPosition(open: boolean, anchorRef: { current: HTMLElemen
   return style
 }
 
+function codexApprovalScope(project: EnsyncProject, chat: Chat) {
+  return JSON.stringify([project.id, project.path, chat.id, resolveConversationWorkspaceKey(chat)])
+}
+
 function App() {
   const nativeWorkspaceIdentity = getNativeWorkspaceIdentity()
   const nativeProjectLaunch = getInitialNativeProjectLaunch()
@@ -987,6 +992,10 @@ function App() {
   const [conversationLayout, setConversationLayout] = useState<ConversationLayoutMode>(hydrated?.conversationLayout === 'tabs' ? 'tabs' : 'split')
   const [autoFallback, setAutoFallback] = useState(hydrated?.autoFallback ?? true)
   const [autoContextSkill, setAutoContextSkill] = useState(hydrated?.autoContextSkill ?? false)
+  // Grants belong to this window, never the synced chat, workspace snapshot or queue.
+  const [codexApprovals, setCodexApprovals] = useState(() => new Set<string>())
+  const codexApprovalsRef = useRef(codexApprovals)
+  useLayoutEffect(() => { codexApprovalsRef.current = codexApprovals }, [codexApprovals])
   const [deliveryTarget, setDeliveryTarget] = useState<DeliveryTarget>(
     hydrated?.deliveryTarget === 'protected_branch' ? 'protected_branch' : 'production',
   )
@@ -2309,6 +2318,16 @@ function App() {
   }
 
   const closeTab = (tabId: string) => {
+    const closingId = projectTabs.find((tab) => tab.id === tabId)?.chatId
+    const closing = chats.find((chat) => chat.id === closingId)
+    if (closing && codexApprovals.size) {
+      const scope = codexApprovalScope(activeProject, closing)
+      setCodexApprovals((current) => {
+        const next = new Set(current)
+        next.delete(scope)
+        return next
+      })
+    }
     const nextActiveTabId = activeTabIdAfterClose(projectTabs, activeTabId, tabId)
     setTabs((current) => current.filter((tab) => tab.id !== tabId))
     if (nextActiveTabId === activeTabId) return
@@ -3879,6 +3898,10 @@ function App() {
             }
             appendChatExecutionEvent(chatId, event)
           }, runController.signal, {
+            ...(target.id === 'codex' && runTarget.kind === 'local'
+              && isNativeWorkspaceIdentity(nativeWorkspaceIdentity)
+              && codexApprovalsRef.current.has(codexApprovalScope(runProject, chatToSend))
+              ? { codexAutoApprove: true as const } : {}),
             nativeWorkspaceId: isNativeWorkspaceIdentity(nativeWorkspaceIdentity)
               ? nativeWorkspaceIdentity.id
               : null,
@@ -4369,6 +4392,8 @@ function App() {
     const chat = chatsRef.current.find((candidate) => candidate.id === request.target.chatId
       && candidate.projectId === request.target.projectId)
     if (!project || !chat) return { status: 'rejected' as const }
+    // A handoff would otherwise enter the queue as a locally submitted prompt.
+    if (codexApprovalsRef.current.has(codexApprovalScope(project, chat))) return { status: 'rejected' as const }
 
     const entry = request.entry as QueuedPrompt
     const reconciliation = reconcileQueuedMessageHandoff(typedRequest, {
@@ -4946,6 +4971,7 @@ function App() {
                 ? executionProviders.find((candidate) => candidate.id === activeProviderId)?.name ?? activeProviderId
                 : null
               const owningConversation = owningConversationTargets[chat.id] ?? null
+              const approvalScope = codexApprovalScope(activeProject, chat)
               return (
               <ConversationPane
                 chat={chat}
@@ -4995,6 +5021,16 @@ function App() {
                 modelMenuOpen={modelMenuChatId === chat.id}
                 autoFallback={autoFallback}
                 autoContextSkill={autoContextSkill}
+                codexApproval={nativeIdentityAvailable && executionTarget.kind === 'local' ? {
+                  scope: approvalScope,
+                  enabled: codexApprovals.has(approvalScope),
+                  onChange: (enabled) => setCodexApprovals((current) => {
+                    const next = new Set(current)
+                    if (enabled) next.add(approvalScope)
+                    else next.delete(approvalScope)
+                    return next
+                  }),
+                } : null}
                 fallbackProviders={fallbackProviders}
                 executionEvents={chatExecutionEvents[chat.id] ?? []}
                 owningConversation={owningConversation}
@@ -5165,6 +5201,7 @@ function ConversationPane({
   modelMenuOpen,
   autoFallback,
   autoContextSkill,
+  codexApproval,
   fallbackProviders,
   executionEvents,
   owningConversation,
@@ -5232,6 +5269,7 @@ function ConversationPane({
   modelMenuOpen: boolean
   autoFallback: boolean
   autoContextSkill: boolean
+  codexApproval: { scope: string; enabled: boolean; onChange: (enabled: boolean) => void } | null
   fallbackProviders: Provider[]
   executionEvents: ChatExecutionEvent[]
   owningConversation: ReferencedOwningConversation | null
@@ -5769,6 +5807,15 @@ function ConversationPane({
               <button className="composer__context-button" type="button" onClick={onFilesChoose} disabled={!filePickerAvailable} title={filePickerAvailable ? 'Add files' : filePickerUnavailableMessage} aria-label={filePickerAvailable ? 'Add files' : `Add files unavailable: ${filePickerUnavailableMessage}`}><Plus size={17} /></button>
               <button className="context-chip" onClick={onContext} title={projectContextAvailable ? 'Ensync Host found .ensync context files' : 'No .ensync context files verified by Ensync Host'}><FileText size={13} /><span className="context-chip__label">Project context</span>{projectContextAvailable ? <Check size={12} /> : <CircleHelp size={12} />}</button>
               <button className={`context-chip auto-context-chip ${autoContextSkill ? 'auto-context-chip--active' : ''}`} onClick={onAutoContextSkillChange} role="switch" aria-checked={autoContextSkill} title="Preserve complete project and conversation context when continuing or handing off between providers"><Bot size={13} /><span className="context-chip__label">Auto Context</span>{autoContextSkill ? <Check size={12} /> : null}</button>
+              {codexApproval && (provider.id === 'codex' || codexApproval.enabled) && (
+                <CodexApprovalSwitch
+                  key={codexApproval.scope}
+                  title={chat.title}
+                  enabled={codexApproval.enabled}
+                  busy={sending || Boolean(occupiedRun)}
+                  onChange={codexApproval.onChange}
+                />
+              )}
             </div>
             <div className="composer__submit-actions">
               <span className="shortcut">{composerQueueState.hint}</span>

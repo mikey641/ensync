@@ -572,12 +572,13 @@ test('retained Codex jobs use the live runner and validate steering through the 
     projectPath,
     prompt: 'Start live',
     effort: 'medium',
-  }, { liveTurnId: 'job_1111111111111111' })
+  }, { liveTurnId: 'job_1111111111111111', canAutoApproveCodex: () => true })
   await started
 
   assert.equal(service.hasRunningRuns(), true)
   assert.equal(liveInput.id, 'job_1111111111111111')
   assert.equal(liveInput.prompt, 'Start live')
+  assert.equal(liveInput.canAutoApprove(), true)
   assert.equal(liveInput.effort, 'medium')
   assert.equal(liveInput.env.OPENAI_API_KEY, undefined)
   assert.deepEqual(await service.steer('job_1111111111111111', { prompt: 'Correct it now' }), {

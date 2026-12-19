@@ -1,6 +1,6 @@
 ---
 name: Provider questions
-description: How Claude Code and Factory Droid pause a turn to ask the person a question or for permission, and how the reply gets back.
+description: Interactive questions in Claude Code and Factory Droid, and scoped approval of local Codex commands and file changes.
 ---
 
 # Provider questions
@@ -8,14 +8,39 @@ description: How Claude Code and Factory Droid pause a turn to ask the person a 
 A provider run can stop mid-turn and ask the person something — a questionnaire,
 or, on Factory Droid, permission to make a tool call. Ensync surfaces it in the
 conversation, holds the run open while they decide, and sends their exact words
-(or their chosen outcome) back to the CLI. Ensync never answers on their behalf:
-the only two outcomes are the person's reply or an explicit "not answered" /
-"not allowed".
+(or their chosen outcome) back to the CLI. These cards send the person's reply
+or an explicit "not answered" / "not allowed".
 
-Supported for local runs on **Claude Code** and **Factory Droid**. Codex has no
-equivalent client-side questionnaire, and its interactive requests stay declined.
+The question card is supported for local runs on **Claude Code** and **Factory Droid**. Codex uses the separate local approval setting below.
 SSH runs are refused explicitly (`question_unavailable`) because the remote
 bridge buffers provider output one way with no channel back.
+
+## Local Codex auto-approval
+
+The native composer offers **Auto-approve** for a local Codex chat. It starts off.
+Enabling it requires a separate confirmation naming the conversation and warning
+about commands, private data and file changes. The selection lives in the window's
+memory, keyed by project ID, project path, chat ID and workspace key. Closing the
+tab clears it for future runs. Change the setting between runs. Use Stop to
+interrupt a running turn. An already admitted turn retains its decision while its
+native shell lease is live.
+
+Only the authenticated desktop job route can supply a grant for a matching local
+conversation. The Host checks the lease again at each decision. The journal,
+workspace snapshots, queue and synced chat carry no grant. A phone, SSH target,
+background runner or recovered job cannot opt in. Only the initiating desktop
+shell may steer the granted turn. Another window cannot hand off a prompt
+to this chat while auto-approval is enabled. A clean Git tree cannot establish
+whether an external command ran. After a Host crash or invalid output, do not
+replay an opted-in turn. A verified pre-activity fallback drops the grant.
+
+The v2 app-server must confirm the active thread and turn. Each eligible
+`item/commandExecution/requestApproval` or `item/fileChange/requestApproval`
+gets one `accept` decision. A notice records the action type without copying the
+command. No rule is installed. Network approvals, grantRoot, human checkpoints,
+stdin, questionnaires, MCP requests, and separate permission requests remain
+outside this grant. The operating system, provider and organizational policies
+still apply. See `host/codex-approval.test.mjs` and `host/codex-live-turn.test.mjs`.
 
 ## Shared shape
 
@@ -114,8 +139,7 @@ command itself was exact in every capture, which is why it leads the card and
 why `impactLevel` (Droid's own enum) is shown next to it.
 
 Claude Code's permission channel stays deny-all for everything except
-`AskUserQuestion` (see below), and Codex has no client-side approval request at
-all, so this surface is Droid-only.
+`AskUserQuestion` (see below). Only Droid uses the permission decision card.
 
 A decline is never silent for the person. Verified against the droid CLI: a
 cancelled tool batch breaks the agent loop immediately, and the exec-mode

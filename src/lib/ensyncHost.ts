@@ -594,6 +594,8 @@ export type OccupiedChatJobOwner = {
 
 export type ChatJobNavigation = {
   nativeWorkspaceId: string | null
+  /** Local desktop opt-in for this admission only. Never persisted in the prompt. */
+  codexAutoApprove?: true
   projectId: string
   chatId: string
   turnId: string

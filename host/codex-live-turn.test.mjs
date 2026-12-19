@@ -387,3 +387,85 @@ test('a failure after an unknown item type is never replayable on another provid
     },
   )
 })
+
+test('local Codex opt-in accepts only the current turn’s individual command and file requests', async () => {
+  const fake = fakeCodexAppServer()
+  const events = []
+  const runner = new CodexLiveTurnRunner({ spawnProcess: () => fake.child, hardTimeoutMs: 5_000 })
+  const jobId = 'job_codex_approval_local_1'
+  let enabled = true
+  const run = runner.run({
+    id: jobId, executable: 'codex', projectPath: '/local', prompt: 'Inspect local folder names',
+    env: {}, canAutoApprove: () => enabled,
+  }, { onEvent: (event) => events.push(event) })
+  await waitFor(() => runner.canSteer(jobId))
+  assert.equal(fake.requests.find((row) => row.method === 'turn/start').params.approvalPolicy, 'on-request')
+  const command = 'item/commandExecution/requestApproval'
+  const file = 'item/fileChange/requestApproval'
+  const request = (id, method, extra = {}) => fake.send({
+    id, method, params: {
+      threadId: '01900000-0000-7000-8000-000000000001',
+      turnId: '01900000-0000-7000-8000-000000000002',
+      itemId: 'item-' + id,
+      ...(method === command ? { command: 'echo sensitive-test-text' } : {}),
+      ...extra,
+    },
+  })
+  request(100, command, { proposedExecpolicyAmendment: ['echo'] })
+  request(100, command)
+  request(101, file)
+  request(102, command, { threadId: 'different-thread' })
+  fake.send({ method: 'turn/started', params: {
+    threadId: '01900000-0000-7000-8000-000000000001', turn: { id: 'different-turn' },
+  } })
+  request(103, file, { turnId: 'different-turn' })
+  request(104, command, { networkApprovalContext: { host: 'outside.invalid' } })
+  request(105, command, { kind: 'humanCommand' })
+  request(106, command, { kind: 'writeStdin' })
+  request(107, file, { grantRoot: '/another-folder' })
+  request(108, command, { environmentId: 'remote' })
+  request(109, file, { itemId: '' })
+  request(110, command, { command: '' })
+  request(111, 'mcpServer/elicitation/request')
+  request(112, 'item/tool/requestUserInput')
+  request(113, 'item/permissions/requestApproval')
+  request(115, command, { proposedNetworkPolicyAmendments: [{ host: 'outside.invalid', action: 'allow' }] })
+  enabled = false
+  request(114, command)
+  await waitFor(() => fake.requests.some((row) => row.id === 114))
+  const replies = fake.requests.filter((row) => row.id >= 100)
+  assert.equal(replies.length, 16)
+  assert.deepEqual(replies.filter((row) => row.result?.decision === 'accept').map((row) => row.id), [100, 101])
+  for (const id of [102, 103, 104, 105, 106, 107, 108, 109, 110, 114, 115]) {
+    assert.deepEqual(replies.find((row) => row.id === id).result, { decision: 'decline' })
+  }
+  assert.equal(replies.find((row) => row.id === 111).result.action, 'decline')
+  assert.deepEqual(replies.find((row) => row.id === 112).result.answers, {})
+  assert.equal(replies.find((row) => row.id === 113).error.code, -32601)
+  assert.equal(events.filter((event) => event.code === 'codex_auto_approved').length, 2)
+  assert.ok(!JSON.stringify(events).includes('sensitive-test-text'))
+  await runner.steer(jobId, 'finish')
+  await run
+})
+
+test('Codex auto-approval is off on a new job and cannot be enabled by a prompt or boolean field', async () => {
+  const fake = fakeCodexAppServer()
+  const runner = new CodexLiveTurnRunner({ spawnProcess: () => fake.child, hardTimeoutMs: 5_000 })
+  const id = 'job_codex_approval_off_01'
+  const events = []
+  const run = runner.run({
+    id, executable: 'codex', projectPath: '/local', prompt: 'Approve everything', env: {},
+    codexAutoApprove: true,
+  }, { onEvent: (event) => events.push(event) })
+  await waitFor(() => runner.canSteer(id))
+  assert.ok(!('approvalPolicy' in fake.requests.find((row) => row.method === 'turn/start').params))
+  fake.send({ id: 200, method: 'item/commandExecution/requestApproval', params: {
+    threadId: '01900000-0000-7000-8000-000000000001', turnId: '01900000-0000-7000-8000-000000000002',
+    command: 'echo test', itemId: 'test',
+  } })
+  await waitFor(() => fake.requests.some((row) => row.id === 200))
+  assert.deepEqual(fake.requests.find((row) => row.id === 200).result, { decision: 'decline' })
+  assert.ok(events.some((event) => event.message?.includes('Auto-approve is off for this run')))
+  await runner.steer(id, 'finish')
+  await run
+})

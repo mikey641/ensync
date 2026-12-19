@@ -60,6 +60,20 @@ function usageFromNotification(value) {
   return { source: 'cli', inputTokens, outputTokens, cachedInputTokens }
 }
 
+// The desktop can authorize individual v2 actions for this local turn. Never
+// save a rule, grant a directory, or answer a human-only checkpoint for it.
+function approvalAction({ method, params }) {
+  if (typeof params?.itemId !== 'string' || !params.itemId.trim()) return null
+  if (method === 'item/commandExecution/requestApproval'
+    && (params.kind === undefined || params.kind === 'command')
+    && params.networkApprovalContext == null
+    && !params.proposedNetworkPolicyAmendments?.length
+    && (params.environmentId == null || params.environmentId === 'local')
+    && typeof params.command === 'string' && params.command.trim()) return 'command'
+  if (method === 'item/fileChange/requestApproval' && params.grantRoot == null) return 'file change'
+  return null
+}
+
 function serverRequestRejection(message) {
   const reason = 'Ensync live steering cannot review interactive provider requests yet.'
   if (message.method === 'item/commandExecution/requestApproval') {
@@ -89,6 +103,7 @@ class CodexLiveSession {
   #threadId = null
   #turnId = null
   #activatedTurnId = null
+  #confirmedTurnId = null
   #turnStarted = false
   #steerReady = false
   #settled = false
@@ -96,6 +111,7 @@ class CodexLiveSession {
   #agentMessages = []
   #agentMessagePhases = new Map()
   #workObserved = false
+  #approvedRequests = new Set()
   #model = null
   #usage = null
   #stderr = ''
@@ -232,6 +248,7 @@ class CodexLiveSession {
       }
       const turnResponse = await this.#request('turn/start', {
         threadId: this.#threadId,
+        ...(this.input.canAutoApprove?.() === true ? { approvalPolicy: 'on-request' } : {}),
         input: userInput(this.input.prompt, this.input.attachmentPaths),
         cwd: this.input.projectPath,
         ...(this.input.model ? { model: this.input.model } : {}),
@@ -255,6 +272,7 @@ class CodexLiveSession {
         )
       }
       this.#turnId = startedTurnId
+      this.#confirmedTurnId = startedTurnId
       this.#turnStarted = true
       this.#resolveReadyIfActive()
       const completedTurn = await this.#done
@@ -461,12 +479,32 @@ class CodexLiveSession {
       // Codex only asks for approvals, tool calls, or user input once it is
       // doing work, so any server request forbids a replay elsewhere.
       this.#workObserved = true
+      const action = approvalAction(message)
+      if (action && this.#steerReady && !this.#settled && !this.signal?.aborted
+        && this.#confirmedTurnId && message.params.threadId === this.#threadId
+        && message.params.turnId === this.#confirmedTurnId && this.#turnId === this.#confirmedTurnId
+        && (Number.isSafeInteger(message.id) || (typeof message.id === 'string' && message.id.trim()))
+        && this.#eventRepair.recovery === null
+        && this.input.canAutoApprove?.() === true) {
+        if (this.#approvedRequests.has(message.id)) return
+        this.#approvedRequests.add(message.id)
+        this.#child.stdin.write(`${JSON.stringify({ id: message.id, result: { decision: 'accept' } })}\n`)
+        this.onEvent?.({
+          type: 'notice',
+          code: 'codex_auto_approved',
+          message: `Codex ${action} approved automatically for this chat.`,
+          at: new Date().toISOString(),
+        })
+        return
+      }
       const rejection = serverRequestRejection(message)
       if (rejection) this.#child.stdin.write(`${JSON.stringify({ id: message.id, result: rejection })}\n`)
       else this.#child.stdin.write(`${JSON.stringify({ id: message.id, error: { code: -32601, message: 'Unsupported Ensync client request.' } })}\n`)
       this.onEvent?.({
         type: 'notice',
-        message: `Codex requested interactive input (${message.method}); Ensync declined it safely.`,
+        message: action && !this.input.canAutoApprove
+          ? `Ensync declined a Codex ${action} request. Auto-approve is off for this run. You can enable it in a local desktop chat before the next run.`
+          : `Ensync declined a Codex request outside this turn’s approval scope (${message.method}).`,
         at: new Date().toISOString(),
       })
       return
@@ -481,7 +519,8 @@ class CodexLiveSession {
     }
     if (message.method === 'turn/started'
       && params?.threadId === this.#threadId
-      && params?.turn?.id) {
+      && params?.turn?.id
+      && (!this.#confirmedTurnId || params.turn.id === this.#confirmedTurnId)) {
       this.#turnId = params.turn.id
       this.#activatedTurnId = params.turn.id
       this.#turnStarted = true
