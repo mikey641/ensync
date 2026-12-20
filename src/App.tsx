@@ -157,11 +157,13 @@ import {
 } from './lib/cloudflareTunnelHost.mjs'
 import {
   DEFAULT_FALLBACK_PROVIDER_ORDER,
+  automaticSendUnavailableReason,
   conversationProviderId,
   normalizeFallbackProviderOrder,
   orderedAutomaticProviders,
   selectAutomaticFallbackProviderAfterRefresh,
   selectAutomaticProvider,
+  selectAutomaticProviderAfterRefresh,
 } from './lib/automaticRouting.mjs'
 import {
   resolveFallbackProviderOrder,
@@ -1063,6 +1065,7 @@ function App() {
   const providerRefreshInFlightRef = useRef<Promise<boolean> | null>(null)
   const providerRefreshRevision = useRef(0)
   const providerRefreshForced = useRef(false)
+  const checkingAutoSend = useRef(new Set<string>())
   const recoveringChatIdsRef = useRef(new Set<string>())
   const rediscoveringHostJobsRef = useRef(false)
   const rediscoveredHostJobsRef = useRef(false)
@@ -3526,6 +3529,7 @@ function App() {
   }
 
   const handleSend = async (chatId: string, queuedPrompt?: QueuedPrompt) => {
+    if (checkingAutoSend.current.has(chatId)) return
     const turnId = queuedPrompt?.turnId ?? `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     const chatToSendCurrent = chatsRef.current.find((chat) => chat.id === chatId)
     const message = (queuedPrompt?.prompt ?? draftsRef.current[chatId] ?? '').trim()
@@ -3621,9 +3625,43 @@ function App() {
     const enqueueBehindActiveRun = promptSubmissionMode({
       hasActiveRun: !queuedPrompt && chatRunRegistryRef.current.has(chatId),
     }) === 'queue'
-    const selectedAutomaticProvider = selectAutomaticProvider(runExecutionProviders, runFallbackOrder)
+    // Project verification may have overlapped a catalog refresh. Take the
+    // latest snapshot, then check once on manual send if Auto has no candidate.
+    runExecutionProviders = providersForTarget(providersRef.current, runTarget)
+    let selectedAutomaticProvider = selectAutomaticProvider(runExecutionProviders, runFallbackOrder)
+    if (automaticMode && !selectedAutomaticProvider && !enqueueBehindActiveRun
+      && !queuedPrompt && runTarget.kind === 'local') {
+      if (checkingAutoSend.current.has(chatId)) return
+      checkingAutoSend.current.add(chatId)
+      try {
+        selectedAutomaticProvider = await selectAutomaticProviderAfterRefresh(
+          runExecutionProviders,
+          runFallbackOrder,
+          async () => {
+            const refreshed = await refreshProviders(true)
+            runExecutionProviders = providersForTarget(providersRef.current, runTarget)
+            return refreshed ? runExecutionProviders : null
+          },
+        )
+      } finally {
+        checkingAutoSend.current.delete(chatId)
+      }
+      // Never submit an old draft or clear newer edits after a slow CLI check.
+      const current = chatsRef.current.find((item) => item.id === chatId)
+      if (!current || current.projectId !== chatToSendCurrent.projectId
+        || current.providerMode !== chatToSendCurrent.providerMode
+        || current.messages.at(-1)?.id !== chatToSendCurrent.messages.at(-1)?.id
+        || targetKey(executionTargetRef.current) !== runTargetKey
+        || !projectsRef.current.some((p) => p.id === runProject.id && p.path === runProject.path)
+        || chatRunRegistryRef.current.has(chatId) || occupiedRunsRef.current[chatId]
+        || (draftsRef.current[chatId] ?? '').trim() !== message
+        || JSON.stringify(normalizeFileAttachments(draftAttachmentsRef.current[chatId] ?? [])) !== JSON.stringify(attachments)) return
+    }
     if (automaticMode && !selectedAutomaticProvider && !enqueueBehindActiveRun) {
-      setChatErrors((current) => ({ ...current, [chatId]: 'Auto found no connected, tested provider with verified remaining or unreported subscription usage. Check Automatic fallback in Settings or connect Codex, Claude Code, or Factory Droid.' }))
+      // Queues already wake on provider changes. Forcing a refresh from their
+      // wake-up path would start a new probe after every failed one.
+      const reason = automaticSendUnavailableReason(runExecutionProviders)
+      setChatErrors((current) => ({ ...current, [chatId]: queuedPrompt ? `Queue waiting. ${reason}` : reason }))
       return
     }
     const provider = automaticMode

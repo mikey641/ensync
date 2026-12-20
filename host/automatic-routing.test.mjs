@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   DEFAULT_FALLBACK_PROVIDER_ORDER,
+  automaticSendUnavailableReason,
   conversationProviderId,
   normalizeFallbackProviderOrder,
   orderedAutomaticProviders,
   selectAutomaticProvider,
+  selectAutomaticProviderAfterRefresh,
 } from '../src/lib/automaticRouting.mjs'
 
 function provider(id, options = {}) {
@@ -17,6 +19,30 @@ function provider(id, options = {}) {
     ...options,
   }
 }
+
+test('Auto can use a freshly verified catalog before the renderer has updated', async () => {
+  const pending = [provider('codex', { connected: false, usage: null })]
+  let calls = 0
+  const ready = await selectAutomaticProviderAfterRefresh(pending, ['claude', 'codex'], async () => {
+    calls += 1
+    return [provider('codex', { usage: 27 }), provider('claude', { usage: null })]
+  })
+  assert.equal(ready.id, 'codex')
+  assert.equal(calls, 1)
+  assert.equal(await selectAutomaticProviderAfterRefresh(pending, ['codex'], async () => null), null)
+  assert.equal(await selectAutomaticProviderAfterRefresh(pending, ['codex'], async () => [provider('codex', { usage: 100 })]), null)
+})
+
+test('Auto distinguishes pending evidence, logout, an exhausted subscription and a missing CLI', () => {
+  const cli = provider('codex', { routeKind: 'subscription', installed: true, connected: false })
+  const reason = (state) => automaticSendUnavailableReason([{ ...cli, ...state }])
+  assert.match(reason({ installed: null }), /could not verify/)
+  assert.match(reason({ authenticationState: 'unavailable' }), /could not verify/)
+  assert.match(reason({ authenticationState: 'not_authenticated' }), /Sign in/)
+  assert.match(reason({ connected: true, usage: 100 }), /100%/)
+  assert.match(reason({ installed: false }), /Install/)
+  assert.doesNotMatch(reason({ authenticationState: 'authenticated' }), /Sign in|Factory Droid/)
+})
 
 test('fallback priority is normalized independently from catalog order', () => {
   assert.deepEqual(DEFAULT_FALLBACK_PROVIDER_ORDER, ['codex', 'claude', 'droid'])

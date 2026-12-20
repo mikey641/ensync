@@ -2,6 +2,8 @@ import type { Chat, Provider, ProviderId } from '../types'
 
 export const DEFAULT_FALLBACK_PROVIDER_ORDER: readonly ProviderId[]
 
+export function automaticSendUnavailableReason(providers: Provider[]): string
+
 export function normalizeFallbackProviderOrder(value: unknown): ProviderId[]
 
 export function orderedAutomaticProviders(
