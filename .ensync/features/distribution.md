@@ -31,6 +31,8 @@ The tag-triggered desktop release workflow preflights a public release repositor
 
 ## Release lifecycle
 
+The native shell keeps the same 15-second heartbeat running during recovery. Heartbeats and claims allow 25 seconds for a busy Host to answer within a 45-second lease. Release still uses a separate two-second limit. Live-descriptor discovery checks the token and instance ID, with longer follow-up reads and a 45-second retry window. Concurrent windows share one recovery. The desktop protocol may repeat a request once after the Host explicitly returns HTTP 403 with `daemon_owner_expired` before dispatch. It resolves and validates the endpoint again, including the new credentials. Ambiguous in-flight mutations are never replayed.
+
 Active product development stays separate from public distribution. Preparing this lifecycle does not authorize creating remotes, adding credentials, tagging, signing, publishing, or deploying.
 
 1. Development builds are local test artifacts. Every packaged build carries its exact semantic version, source commit, dirty-worktree flag, build time, and `dev` channel identity so a report can identify the bytes under test. Unsigned development builds continue to fail closed for native updates.

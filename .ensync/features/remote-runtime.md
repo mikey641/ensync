@@ -9,6 +9,8 @@ Ensync Host runs logged-in coding CLIs on a computer or worker controlled by the
 
 The target setup paths are this computer, a Sync-paired Ensync Host or worker, an SSH-accessible machine, or a guided Ubuntu VirtualBox VM.
 
+Remote Runtime checks local Host health independently of CLI discovery. A successful provider response also proves reachability. A failed catalog read alone cannot declare the Host offline, and an older health failure cannot undo a newer success. Unknown installation and authentication counts display a dash. A verified empty result displays zero. The desktop retries automatically and offers **Check again** while reconnecting. Never direct a packaged desktop user to start a development Host for the same workspace.
+
 The runner must isolate model API-key environment variables in subscription-only mode, bind internal tool servers to loopback, and keep a durable idempotent job registry. The authenticated native Host daemon outlives Electron while a local, brokered, or SSH job is active; its checksummed journal stores request hashes and bounded redacted public events/results, never prompts, attachments, raw streams, environments, or credentials. The Sync transport must encrypt application payloads end to end and provide authenticated device pairing plus two-sided revocation. The direct SSH transport remains a separate ephemeral path: it relies on the user's existing OpenSSH identities and `known_hosts`, and it does not claim Ensync-specific pairing, credential storage, or revocation.
 
 ## Ensync Sync brokered execution

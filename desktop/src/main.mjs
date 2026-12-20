@@ -658,7 +658,7 @@ async function ensureRuntime() {
         // Resolve the endpoint for every API request. Healthy traffic reuses
         // the cached lease; if the detached Host actually ended, the controller
         // starts exactly one journal-aware replacement before proxying.
-        resolveHostConnection: () => controller.ensureConnected(),
+        resolveHostConnection: (options) => controller.ensureConnected(options),
       })
       protocol.handle(APP_SCHEME, handler)
       hostController = controller

@@ -193,6 +193,62 @@ test('a transient health timeout on a live detached Host never spawns a competin
   }
 })
 
+test('slow lease checks share a claim and automatic recovery survives a failed live Host check', async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ensync-busy-host-'))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const stateFilePath = join(directory, 'daemon.json')
+  const token = 'f'.repeat(64)
+  const instanceId = 'busy-host'
+  let unavailable = false
+  let claims = 0
+  let heartbeats = 0
+  let launches = 0
+  const server = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(401).end()
+    if (unavailable) return response.writeHead(503).end()
+    if (request.url === '/api/health') {
+      return response.end(JSON.stringify({ ok: true, service: 'ensync-host', apiVersion: 1, instanceId }))
+    }
+    if (request.url === '/api/daemon/claim') claims += 1
+    if (request.url === '/api/daemon/heartbeat') heartbeats += 1
+    const send = () => response.end(JSON.stringify({ lease: { expiresAt: new Date(Date.now() + 45_000).toISOString() } }))
+    if (claims === 2 && request.url === '/api/daemon/claim') setTimeout(send, 2_200)
+    else send()
+  })
+  const port = await listen(server)
+  context.after(() => close(server))
+  await writeFile(stateFilePath, JSON.stringify({
+    version: 1, apiVersion: 1, pid: process.pid, port, token, instanceId,
+  }))
+  const controller = new HostProcessController({
+    bootstrapPath: resolve(desktopRoot, 'src', 'host-bootstrap.mjs'),
+    hostEntryPath: resolve(repositoryRoot, 'host', 'server.mjs'),
+    cwd: repositoryRoot,
+    journalFilePath: join(directory, 'jobs.json'),
+    stateFilePath,
+    leaseHeartbeatMs: 100,
+    descriptorRetryMs: 50,
+    spawnImpl: () => { launches += 1; throw new Error('must not spawn') },
+  })
+  try {
+    await controller.start()
+    controller.leaseExpiresAtMs = 0
+    const endpoints = await Promise.all([controller.ensureConnected(), controller.ensureConnected()])
+    assert.deepEqual(endpoints.map((endpoint) => endpoint.port), [port, port])
+    assert.equal(claims, 2, 'one initial and one slow claim')
+    unavailable = true
+    await assert.rejects(controller.ensureConnected({ force: true }), /live detached Ensync Host/)
+    const before = heartbeats
+    unavailable = false
+    // No renderer call should be needed to recover the background heartbeat.
+    await waitFor(() => controller.port === port && heartbeats > before, 5_000)
+    assert.equal(claims, 3)
+    assert.equal(launches, 0)
+  } finally {
+    await controller.release()
+  }
+})
+
 test('shell release never waits for an in-flight detached Host health recovery', async (context) => {
   const directory = await mkdtemp(join(tmpdir(), 'ensync-host-release-recovery-'))
   context.after(() => rm(directory, { recursive: true, force: true }))
@@ -665,6 +721,31 @@ test('a Host that forgot this shell lease is re-claimed and the request replayed
     assert.equal(attempts.length, 2, 'the original request is replayed, not dropped')
   } finally {
     await rm(uiRoot, { recursive: true, force: true })
+  }
+})
+
+test('the desktop resolver retries only an explicit pre-dispatch lease refusal with the new endpoint', async (context) => {
+  const uiRoot = await mkdtemp(join(tmpdir(), 'ensync-renewed-desktop-'))
+  context.after(() => rm(uiRoot, { recursive: true, force: true }))
+  await writeFile(join(uiRoot, 'index.html'), '<div id="root"></div>')
+  for (const [code, retry] of [['daemon_owner_expired', true], ['project_not_allowed', false]]) {
+    const sent = []
+    const handle = await createAppProtocolHandler({
+      uiRoot,
+      resolveHostConnection: async ({ force } = {}) => force
+        ? { port: 42002, authToken: 'renewed', ownerId: 'new-owner' }
+        : { port: 42001, authToken: 'first', ownerId: 'old-owner' },
+      fetchImpl: async (url, init) => {
+        sent.push([new URL(url).port, init.headers.get('authorization'), init.headers.get('x-ensync-owner'), init.body.toString()])
+        return Response.json({ code }, { status: 403 })
+      },
+    })
+    const response = await handle(new Request(`${APP_ORIGIN}/api/chat/jobs`, { method: 'POST', body: 'original' }))
+    assert.equal(response.status, 403)
+    assert.deepEqual(sent, [
+      ['42001', 'Bearer first', 'old-owner', 'original'],
+      ...(retry ? [['42002', 'Bearer renewed', 'new-owner', 'original']] : []),
+    ])
   }
 })
 

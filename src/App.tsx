@@ -70,6 +70,7 @@ import { ChatContextHeader } from './components/ChatContextHeader'
 import { MessageContent } from './components/MessageContent'
 import { isLongMessageContent } from './lib/messageContent.mjs'
 import { hostCodeNotice } from './lib/hostCodeNotice.mjs'
+import { createHostReachability, runtimeCliCounts } from './lib/hostReachability.mjs'
 import {
   deliveryPromptContext,
   productionNotificationsNeedingAlert,
@@ -1060,6 +1061,8 @@ function App() {
   const chatRunRegistryRef = useRef(createChatRunRegistry())
   const chatRunCancellationRef = useRef(createChatRunCancellationRegistry())
   const providerRefreshInFlightRef = useRef<Promise<boolean> | null>(null)
+  const providerRefreshRevision = useRef(0)
+  const providerRefreshForced = useRef(false)
   const recoveringChatIdsRef = useRef(new Set<string>())
   const rediscoveringHostJobsRef = useRef(false)
   const rediscoveredHostJobsRef = useRef(false)
@@ -1275,27 +1278,19 @@ function App() {
   // a visible warning that stays until a full commit succeeds again.
   const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null)
   const [staleHostNotice, setStaleHostNotice] = useState<string | null>(null)
-  // A Host that started before newer host code was installed keeps running the
-  // old modules until the continuous updater restarts it once idle. Say so,
-  // instead of letting features the old Host lacks fail silently.
+  const reachability = useMemo(() => createHostReachability(
+    () => ensyncHost.health(),
+    (online, health) => {
+      setHostOnline(online)
+      if (health || !online) setStaleHostNotice(hostCodeNotice(health))
+    },
+  ), [])
   useEffect(() => {
-    if (!hostOnline) {
-      setStaleHostNotice(null)
-      return
-    }
-    let cancelled = false
-    const check = () => {
-      ensyncHost.health()
-        .then((health) => { if (!cancelled) setStaleHostNotice(hostCodeNotice(health)) })
-        .catch(() => { if (!cancelled) setStaleHostNotice(null) })
-    }
-    check()
-    const timer = window.setInterval(check, 30_000)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [hostOnline])
+    const check = () => { void reachability.check() }
+    if (!hostOnline || remoteOpen) check()
+    const timer = window.setInterval(check, hostOnline ? 30_000 : 5_000)
+    return () => window.clearInterval(timer)
+  }, [hostOnline, reachability, remoteOpen])
   const orphanPruneDoneRef = useRef(false)
   const commitWorkspace = useCallback((overrides?: Partial<StoredState>) => {
     const report = (message: string | null) => queueMicrotask(() => setPersistenceWarning(message))
@@ -1800,11 +1795,13 @@ function App() {
   }, [mobileNavOpen, setVisible, visibility.conversationSidebar])
 
   const refreshProviders = useCallback((force = false) => {
-    if (!force && providerRefreshInFlightRef.current) return providerRefreshInFlightRef.current
+    if ((!force || providerRefreshForced.current) && providerRefreshInFlightRef.current) return providerRefreshInFlightRef.current
 
+    const revision = ++providerRefreshRevision.current
     const refresh = (async () => {
       try {
         const response = await ensyncHost.providers(force)
+        if (revision !== providerRefreshRevision.current) return false
         // The Host ranks providers by real availability, so adopt its order
         // instead of keeping the pre-probe fallback order. A provider the Host
         // did not report keeps its relative position at the end of the list.
@@ -1830,17 +1827,18 @@ function App() {
               : { ...chat, provider: firstRunnable.id as ProviderId }
           }))
         }
-        setHostOnline(true)
+        reachability.catalogReceived()
         setHostError(null)
         return true
       } catch (error) {
+        if (revision !== providerRefreshRevision.current) return false
         const message = error instanceof Error ? error.message : 'Ensync Host is unavailable.'
-        setHostOnline(false)
+        void reachability.check()
         setHostError(message)
         const unavailableProviders = defaultProviders.map((provider) => ({
           ...provider,
-          status: `Ensync Host unavailable: ${message}`,
-          usageReason: 'Ensync is reconnecting to the local Host. Verified CLI values will return automatically.',
+          status: 'Checking CLI status…',
+          usageReason: 'Waiting for a verified CLI reading.',
         }))
         providersRef.current = unavailableProviders
         setProviders(unavailableProviders)
@@ -1848,14 +1846,17 @@ function App() {
       }
     })()
 
-    if (!force) {
-      providerRefreshInFlightRef.current = refresh
-      void refresh.finally(() => {
-        if (providerRefreshInFlightRef.current === refresh) providerRefreshInFlightRef.current = null
-      })
-    }
+    providerRefreshForced.current = force
+    providerRefreshInFlightRef.current = refresh
+    void refresh.finally(() => {
+      if (providerRefreshInFlightRef.current === refresh) providerRefreshInFlightRef.current = null
+    })
     return refresh
-  }, [executionTarget.kind])
+  }, [executionTarget.kind, reachability])
+
+  const checkRuntime = useCallback(async () => {
+    await Promise.all([reachability.check(), refreshProviders(false)])
+  }, [reachability, refreshProviders])
 
   useEffect(() => {
     let stopped = false
@@ -4796,7 +4797,7 @@ function App() {
           <ChevronDown size={13} />
         </button>
         <div className="titlebar__tools">
-          <button className={`host-pill ${hostOnline ? '' : 'host-pill--offline'}`} onClick={() => setRemoteOpen(true)}><span /><Server size={13} /> {hostOnline ? (executionTarget.kind === 'ssh' ? executionTarget.connection.hostname : 'Local host') : 'Host offline'}</button>
+          <button className={`host-pill ${hostOnline ? '' : 'host-pill--offline'}`} onClick={() => setRemoteOpen(true)}><span /><Server size={13} /> {hostOnline ? (executionTarget.kind === 'ssh' ? executionTarget.connection.hostname : 'Local host') : 'Reconnecting…'}</button>
           <button className="usage-pill" onClick={() => setUsageOpen(true)} title={activeProvider.usage === null ? activeProvider.usageReason : `${activeProvider.usage}% used`}><i style={{ '--usage': `${activeProvider.usage ?? 0}%` } as React.CSSProperties} /><span>{activeProvider.usage === null ? 'Usage —' : `${activeProvider.usage}% used`}</span></button>
           <button className="search-command" onClick={() => setCommandOpen(true)}><Search size={14} /><span>Search or jump to</span><kbd>Ctrl/⌘ K</kbd></button>
           <button
@@ -5155,7 +5156,7 @@ function App() {
       {viewedFilePath && <FileViewerModal path={viewedFilePath} onClose={() => setViewedFilePath(null)} />}
       {projectOpen && <ProjectSwitcher projects={recentProjectOptions} activeProject={activeProject} hostError={projectError} onInspect={inspectAndFocusProject} onOpenGit={(mode) => { setProjectOpen(false); setGitWorkflowMode(mode) }} onOpenRemote={() => { setProjectOpen(false); setRemoteInitialRuntime('remote'); setRemoteOpen(true) }} onClose={() => setProjectOpen(false)} />}
       {gitWorkflowMode && <GitWorkflowModal mode={gitWorkflowMode} project={activeProject.verified ? activeProject : null} onImported={(project) => { focusProject(verifiedProject(project)); setGitWorkflowMode(null) }} onClose={() => setGitWorkflowMode(null)} />}
-      {remoteOpen && <RemoteRuntimeModal hostOnline={hostOnline} providers={providers} project={activeProject} chat={activeChat ?? null} executionTarget={executionTarget} initialRuntime={remoteInitialRuntime} fallbackProviderOrder={fallbackProviderOrder} onExecutionTargetChange={setExecutionTarget} onClose={() => { setRemoteOpen(false); setRemoteInitialRuntime('local') }} />}
+      {remoteOpen && <RemoteRuntimeModal hostOnline={hostOnline} onCheck={checkRuntime} providers={providers} project={activeProject} chat={activeChat ?? null} executionTarget={executionTarget} initialRuntime={remoteInitialRuntime} fallbackProviderOrder={fallbackProviderOrder} onExecutionTargetChange={setExecutionTarget} onClose={() => { setRemoteOpen(false); setRemoteInitialRuntime('local') }} />}
       {usageOpen && <UsageDashboard providers={executionProviders} modelTelemetry={modelTelemetry} hostOnline={hostOnline} onRefresh={refreshProviders} autoFallback={autoFallback} fallbackProviderOrder={fallbackProviderOrder} onClose={() => setUsageOpen(false)} />}
       {supportOpen && <div className="modal-backdrop support-backdrop" onMouseDown={() => setSupportOpen(false)}><div className="support-modal-shell" onMouseDown={(event) => event.stopPropagation()}><SupportDesk
         aiRepair={{
@@ -6406,7 +6407,7 @@ function ConnectionWizard({ providers, hostOnline, hostError, hasActiveRuns, onR
       if (!refreshed) {
         setError({
           providerId: targetProviderId,
-          message: 'Provider status was not refreshed because Ensync Host did not respond.',
+          message: 'CLI status is still unavailable. Ensync will check again automatically.',
         })
         return
       }
@@ -6448,11 +6449,11 @@ function ConnectionWizard({ providers, hostOnline, hostError, hasActiveRuns, onR
               {selectedFeedback?.command && <div className="install-command"><code>{selectedFeedback.command}</code><CopyTextButton text={selectedFeedback.command} label={`Copy ${provider.name} ${selectedFeedback.action === 'update' ? 'update' : 'login'} command`} showLabel={false} /></div>}
               {selectedFeedback && <div className="inline-success"><CheckCircle2 size={15} /> {selectedFeedback.message}</div>}
               {selectedError && <div className="connection-error" role="alert">{selectedError}</div>}
-              {!hostOnline && <div className="connection-error" role="alert">Ensync Host is offline. {hostError ?? 'Run npm run dev to start it.'}</div>}
+              {!hostOnline && <div className="connection-error" role="alert">Reconnecting to Ensync Host. {hostError ?? 'Ensync will retry automatically.'}</div>}
               <div className="platform-note"><Check size={14} /> Status comes directly from the installed CLI <span>·</span> macOS and Windows supported</div>
             </div>
           </div>
-        <div className="modal__footer"><button className="button button--ghost" onClick={onClose}>Close</button><button className="button button--ghost" onClick={checkAgain} disabled={busyAction !== null || !hostOnline}>{busyAction === 'refresh' ? <><RotateCw className="spin" size={15} /> Checking…</> : 'Check again'}</button>{provider.installed && provider.canUpdate && <button className="button button--ghost" onClick={updateProvider} disabled={busyAction !== null || !hostOnline || hasActiveRuns} title={hasActiveRuns ? 'Finish active agent runs before updating' : `Run ${provider.name}'s official self-update command`}>{busyAction === 'update' ? <><RotateCw className="spin" size={15} /> Opening update…</> : <><RotateCw size={15} /> Update agent</>}</button>}{!provider.connected && <button className="button button--primary" onClick={connect} disabled={busyAction !== null || !hostOnline || !provider.installed || !provider.canConnect}>{busyAction === 'connect' ? <><RotateCw className="spin" size={15} /> Opening…</> : provider.id === 'copilot' ? 'Open Copilot' : provider.setupKind === 'interactive_onboarding' ? 'Open setup in terminal' : 'Open login in terminal'}</button>}</div>
+        <div className="modal__footer"><button className="button button--ghost" onClick={onClose}>Close</button><button className="button button--ghost" onClick={checkAgain} disabled={busyAction !== null}>{busyAction === 'refresh' ? <><RotateCw className="spin" size={15} /> Checking…</> : 'Check again'}</button>{provider.installed && provider.canUpdate && <button className="button button--ghost" onClick={updateProvider} disabled={busyAction !== null || !hostOnline || hasActiveRuns} title={hasActiveRuns ? 'Finish active agent runs before updating' : `Run ${provider.name}'s official self-update command`}>{busyAction === 'update' ? <><RotateCw className="spin" size={15} /> Opening update…</> : <><RotateCw size={15} /> Update agent</>}</button>}{!provider.connected && <button className="button button--primary" onClick={connect} disabled={busyAction !== null || !hostOnline || !provider.installed || !provider.canConnect}>{busyAction === 'connect' ? <><RotateCw className="spin" size={15} /> Opening…</> : provider.id === 'copilot' ? 'Open Copilot' : provider.setupKind === 'interactive_onboarding' ? 'Open setup in terminal' : 'Open login in terminal'}</button>}</div>
       </div>
     </div>
   )
@@ -7815,13 +7816,21 @@ function ContextModal({ project, onClose }: { project: EnsyncProject; onClose: (
   )
 }
 
-function RemoteRuntimeModal({ hostOnline, providers, project, chat, executionTarget, initialRuntime, fallbackProviderOrder, onExecutionTargetChange, onClose }: { hostOnline: boolean; providers: Provider[]; project: EnsyncProject; chat: Chat | null; executionTarget: ExecutionTarget; initialRuntime: 'local' | 'remote' | 'virtualbox'; fallbackProviderOrder: ProviderId[]; onExecutionTargetChange: (target: ExecutionTarget) => void; onClose: () => void }) {
+function RemoteRuntimeModal({ hostOnline, onCheck, providers, project, chat, executionTarget, initialRuntime, fallbackProviderOrder, onExecutionTargetChange, onClose }: { hostOnline: boolean; onCheck: () => Promise<void>; providers: Provider[]; project: EnsyncProject; chat: Chat | null; executionTarget: ExecutionTarget; initialRuntime: 'local' | 'remote' | 'virtualbox'; fallbackProviderOrder: ProviderId[]; onExecutionTargetChange: (target: ExecutionTarget) => void; onClose: () => void }) {
   const [tab, setTab] = useState<'runtime' | 'telegram'>('runtime')
   const [runtime, setRuntime] = useState<'local' | 'remote' | 'virtualbox'>(executionTarget.kind === 'ssh' ? 'remote' : initialRuntime)
   const [botToken, setBotToken] = useState('')
   const [telegramContextError, setTelegramContextError] = useState<string | null>(null)
-  const installedCount = providers.filter((provider) => provider.installed).length
-  const connectedCount = providers.filter((provider) => provider.routeKind === 'subscription' && provider.connected).length
+  const [checking, setChecking] = useState(false)
+  const counts = runtimeCliCounts(hostOnline, providers)
+  const checkAgain = async () => {
+    setChecking(true)
+    try {
+      await onCheck()
+    } finally {
+      setChecking(false)
+    }
+  }
 
   useEffect(() => {
     if (!hostOnline || !project.verified || !chat) return
@@ -7875,8 +7884,25 @@ function RemoteRuntimeModal({ hostOnline, providers, project, chat, executionTar
             <div className={`runtime-setup ${runtime === 'virtualbox' ? 'runtime-setup--virtualbox' : ''}`}>
               {runtime === 'local' && (
                 <div className="local-runtime">
-                  <div className={`runtime-status-card ${hostOnline ? '' : 'runtime-status-card--offline'}`}><span className="large-status"><i /></span><div><strong>{hostOnline ? 'Ensync Host responded' : 'Ensync Host is offline'}</strong><p>{hostOnline ? 'Verified through the loopback health and provider endpoints.' : 'Run npm run dev to start the local host and web app together.'}</p></div><span className="status-badge">{hostOnline ? 'ONLINE' : 'OFFLINE'}</span></div>
-                  <div className="runtime-detail-grid"><div><small>Host endpoint</small><strong>{hostOnline ? 'This computer · loopback only' : 'Not connected'}</strong></div><div><small>CLIs found</small><strong>{installedCount}</strong></div><div><small>Authenticated</small><strong>{connectedCount}</strong></div><div><small>Telemetry</small><strong>{hostOnline ? 'CLI status only' : 'Unavailable'}</strong></div></div>
+                  <div className={`runtime-status-card ${hostOnline ? '' : 'runtime-status-card--offline'}`} role="status">
+                    <span className="large-status"><i /></span>
+                    <div>
+                      <strong>{hostOnline ? 'Ensync Host responded' : 'Reconnecting to Ensync Host…'}</strong>
+                      <p>{hostOnline
+                        ? counts.installed === null ? 'Connected locally. Waiting for CLI status.' : 'Connected to the Host on this computer.'
+                        : 'Ensync will retry automatically. Running chats can continue while it reconnects.'}</p>
+                    </div>
+                    <span className="status-badge">{hostOnline ? 'ONLINE' : 'RETRYING'}</span>
+                  </div>
+                  <div className="runtime-detail-grid">
+                    <div><small>Host endpoint</small><strong>{hostOnline ? 'This computer · loopback only' : 'Reconnecting…'}</strong></div>
+                    <div><small>CLIs found</small><strong>{counts.installed ?? '—'}</strong></div>
+                    <div><small>Authenticated</small><strong>{counts.authenticated ?? '—'}</strong></div>
+                    <div><small>Telemetry</small><strong>{counts.installed === null ? 'Pending' : 'CLI status only'}</strong></div>
+                  </div>
+                  <button className="button button--ghost" onClick={checkAgain} disabled={checking}>
+                    <RotateCw size={15} className={checking ? 'spin' : ''} /> {checking ? 'Checking…' : 'Check again'}
+                  </button>
                   <div className="runtime-callout"><ShieldCheck size={16} /><span><strong>Subscription-only probes</strong><small>The host removes model API-key variables from status and login processes.</small></span></div>
                   {executionTarget.kind === 'ssh' && <button className="button button--primary runtime-activate" onClick={() => onExecutionTargetChange({ kind: 'local' })} disabled={!hostOnline}>Use this computer for chats</button>}
                 </div>
@@ -7986,7 +8012,7 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal usage-modal" onMouseDown={(event) => event.stopPropagation()}>
         <div className="modal__header compact"><div><span className="eyebrow">CLI TELEMETRY</span><h2>Provider status and usage</h2><p>Only verified CLI values are shown. Unreported values stay blank.</p></div><button className="icon-button" aria-label="Close usage dashboard" onClick={onClose}><X size={19} /></button></div>
-        <div className="usage-summary"><div><span className={`live-pulse ${hostOnline ? '' : 'live-pulse--offline'}`} /><p><strong>{hostOnline ? loginSummary : 'Ensync Host offline'}</strong><small>{checkedAt ? `Checked ${new Date(checkedAt).toLocaleTimeString()}` : 'No verified check yet'}</small></p></div><button onClick={refresh} disabled={refreshing || !hostOnline}><RotateCw className={refreshing ? 'spin' : ''} size={14} /> Refresh status</button></div>
+        <div className="usage-summary"><div><span className={`live-pulse ${hostOnline ? '' : 'live-pulse--offline'}`} /><p><strong>{hostOnline ? loginSummary : 'Reconnecting to Ensync Host…'}</strong><small>{checkedAt ? `Checked ${new Date(checkedAt).toLocaleTimeString()}` : 'No verified check yet'}</small></p></div><button onClick={refresh} disabled={refreshing}><RotateCw className={refreshing ? 'spin' : ''} size={14} /> Refresh status</button></div>
         <div className="usage-modal__body">
           <div className="plan-cards">
             {providers.map((provider) => (

@@ -37,7 +37,11 @@ const MIME_TYPES = new Map([
 ])
 
 const DEFAULT_LEASE_HEARTBEAT_MS = 15_000
-const DEFAULT_DESCRIPTOR_RETRY_MS = 15_000
+// Allow a busy Host to answer a renewal within the remaining 30 seconds of
+// its 45-second lease. Shutdown must still have a short, independent bound.
+const LEASE_REQUEST_TIMEOUT_MS = 25_000
+const RELEASE_TIMEOUT_MS = 2_000
+const DEFAULT_DESCRIPTOR_RETRY_MS = 45_000
 const LAUNCH_LOCK_STALE_MS = 30_000
 
 function securityHeaders(inlineScriptHashes = []) {
@@ -312,6 +316,7 @@ export class HostProcessController {
           // renderer request is proxied.
         }
       }
+      if (!payload && this.releasing) throw new Error('The native shell released its Ensync Host lease.')
       payload ??= await this.#daemonRequest(port, authToken, '/api/daemon/claim', {
         ownerId: this.ownerId,
       })
@@ -350,6 +355,7 @@ export class HostProcessController {
       return { port: this.port, authToken: this.authToken, ownerId: this.ownerId }
     }
     if (this.releasing) throw new Error('The native shell is releasing its Ensync Host lease.')
+    if (this.connectionRefresh) return this.connectionRefresh
 
     try {
       await this.ensureLease({ force })
@@ -362,8 +368,8 @@ export class HostProcessController {
     if (this.connectionRefresh) return this.connectionRefresh
 
     const refresh = (async () => {
-      if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
-      this.heartbeatTimer = null
+      // Keep the heartbeat alive across a failed discovery. The next tick can
+      // recover even when no renderer request arrives to restart discovery.
       this.child = null
       this.port = null
       this.authToken = null
@@ -495,7 +501,7 @@ export class HostProcessController {
     }
   }
 
-  async #readHealthyDescriptor(stateFilePath) {
+  async #readHealthyDescriptor(stateFilePath, timeoutMs = 2_000) {
     const candidates = await Promise.all([
       this.#readDescriptor(stateFilePath),
       this.#readDescriptor(`${stateFilePath}.backup`),
@@ -504,7 +510,7 @@ export class HostProcessController {
       try {
         const response = await fetch(`http://127.0.0.1:${descriptor.port}/api/health`, {
           headers: { Authorization: `Bearer ${descriptor.token}` },
-          signal: AbortSignal.timeout(2_000),
+          signal: AbortSignal.timeout(timeoutMs),
         })
         if (!response.ok) continue
         const health = await response.json()
@@ -536,11 +542,16 @@ export class HostProcessController {
     if (live.length === 0) return null
 
     const deadline = Date.now() + (this.options.descriptorRetryMs ?? DEFAULT_DESCRIPTOR_RETRY_MS)
+    let timeoutMs = 2_000
     do {
-      const healthy = await this.#readHealthyDescriptor(stateFilePath)
+      if (this.releasing) throw new Error('The native shell is releasing its Ensync Host lease.')
+      const healthy = await this.#readHealthyDescriptor(stateFilePath, timeoutMs)
       if (healthy) return healthy
       if (!live.some((descriptor) => processIsAlive(descriptor.pid))) return null
       await new Promise((resolveWait) => setTimeout(resolveWait, 250))
+      // Short polls can all time out while the same live process is busy.
+      // Give a subsequent authenticated read time to finish within the budget.
+      timeoutMs = Math.max(1, Math.min(LEASE_REQUEST_TIMEOUT_MS, deadline - Date.now()))
     } while (Date.now() < deadline)
 
     throw new Error('A live detached Ensync Host owns this project but did not answer its health check. Ensync preserved that Host and did not start a competing process.')
@@ -607,7 +618,7 @@ export class HostProcessController {
       throw new Error('Detached Ensync Host returned an invalid shell lease.')
     }
     this.leaseExpiresAtMs = expiresAtMs
-    this.heartbeatTimer = setInterval(() => {
+    this.heartbeatTimer ??= setInterval(() => {
       if (!this.releasing) void this.ensureConnected({ force: true }).catch(() => {})
     }, this.options.leaseHeartbeatMs ?? DEFAULT_LEASE_HEARTBEAT_MS)
     this.heartbeatTimer.unref?.()
@@ -623,7 +634,7 @@ export class HostProcessController {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(2_000),
+      signal: AbortSignal.timeout(path === '/api/daemon/release' ? RELEASE_TIMEOUT_MS : LEASE_REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) throw new Error(`Detached Ensync Host lease failed (${response.status}).`)
     return response.json()
@@ -750,15 +761,19 @@ async function proxyProtocolApi(
     )
   }
 
-  let connection = { hostPort, hostToken, ownerId }
-  try {
-    if (resolveHostConnection) connection = await resolveHostConnection()
-    else await ensureHostLease?.()
-    if (!Number.isInteger(connection?.port ?? connection?.hostPort)
-      || (connection.port ?? connection.hostPort) < 1
-      || (connection.port ?? connection.hostPort) > 65_535) {
+  const resolveEndpoint = async (options) => {
+    let connection = { hostPort, hostToken, ownerId }
+    if (resolveHostConnection) connection = await resolveHostConnection(options)
+    else await ensureHostLease?.(options)
+    const port = connection?.port ?? connection?.hostPort
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
       throw new Error('Ensync Host returned an invalid endpoint.')
     }
+    return { port, token: connection.authToken ?? connection.hostToken, owner: connection.ownerId }
+  }
+  let endpoint
+  try {
+    endpoint = await resolveEndpoint()
   } catch {
     return new Response(JSON.stringify({
       error: 'Ensync Host could not reconnect safely.',
@@ -774,35 +789,34 @@ async function proxyProtocolApi(
     })
   }
 
-  const resolvedPort = connection.port ?? connection.hostPort
-  const resolvedToken = connection.authToken ?? connection.hostToken
-  const resolvedOwnerId = connection.ownerId
-  const upstreamUrl = `http://127.0.0.1:${resolvedPort}${url.pathname}${url.search}`
   const body = ['GET', 'HEAD'].includes(request.method)
     ? undefined
     : Buffer.from(await request.arrayBuffer())
 
-  const sendUpstream = () => fetchImpl(upstreamUrl, {
+  const sendUpstream = ({ port, token, owner }) => fetchImpl(`http://127.0.0.1:${port}${url.pathname}${url.search}`, {
     method: request.method,
-    headers: proxyHeaders(request.headers, resolvedToken, resolvedOwnerId),
+    headers: proxyHeaders(request.headers, token, owner),
     body,
     redirect: 'error',
     signal: request.signal,
   })
 
   try {
-    let upstream = await sendUpstream()
+    let upstream = await sendUpstream(endpoint)
     // Shell leases live only in the Host's memory, so a Host restart, a missed
     // heartbeat, or a machine that slept leaves this process holding a lease
     // the Host has already forgotten while its own expiry clock still looks
     // valid. Every proxied call then returns 403 and the renderer reports the
     // Host as offline even though it is healthy and running jobs. Re-claim on
     // that exact refusal and replay the request once.
-    if (upstream.status === 403 && typeof ensureHostLease === 'function') {
+    if (upstream.status === 403 && (resolveHostConnection || ensureHostLease)) {
       const refused = await upstream.clone().json().catch(() => null)
-      if (refused?.code === 'daemon_owner_expired') {
-        const reclaimed = await ensureHostLease({ force: true }).then(() => true).catch(() => false)
-        if (reclaimed) upstream = await sendUpstream()
+      if (refused?.code === 'daemon_owner_expired' && !request.signal.aborted) {
+        const renewed = await resolveEndpoint({ force: true }).catch(() => null)
+        if (renewed && !request.signal.aborted) {
+          await upstream.body?.cancel().catch(() => {})
+          upstream = await sendUpstream(renewed)
+        }
       }
     }
     const headers = new Headers(upstream.headers)
