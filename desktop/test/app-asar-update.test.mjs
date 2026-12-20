@@ -16,6 +16,7 @@ import {
   rollbackAppAsar,
   verifyAppLaunch,
 } from '../scripts/app-asar-update.mjs'
+import { hostSourceStamp } from '../../host/daemon-lifecycle.mjs'
 import { performIncrementalUpdate } from '../scripts/app-bundle-update.mjs'
 import {
   exportSupportsDelegatedInstall,
@@ -183,6 +184,48 @@ test('performIncrementalUpdate installs app.asar from the exported commit alongs
   assert.ok(update.changed.includes('app.asar::src/preload.cjs'))
   assert.ok(update.asarBackup?.asar)
   assert.equal(asar.extractFile(appAsar, 'src/main.mjs').toString(), NEW_SOURCES['src/main.mjs'])
+})
+
+test('a launcher-only update makes a running Host stale exactly once', async (context) => {
+  const repoRoot = await fixtureRepo(context, NEW_SOURCES)
+  const desktop = join(repoRoot, 'desktop')
+  const manifest = JSON.parse(await readFile(join(desktop, 'package.json'), 'utf8'))
+  manifest.build.files.push('src/host-launch.mjs')
+  const files = { ...NEW_SOURCES, 'package.json': JSON.stringify(manifest) }
+  await writeFiles(desktop, { ...files, 'src/host-launch.mjs': 'export const policy = "Interactive"\n' })
+  const { resources } = await installedAsar(context, {
+    ...files, 'src/host-launch.mjs': 'export const policy = "Standard"\n',
+  })
+  const hostDest = join(resources, 'host')
+  const hostSrc = join(repoRoot, 'host')
+  const server = { 'server.mjs': 'export const host = 1\n' }
+  await writeFiles(hostDest, server)
+  await writeFiles(hostSrc, server)
+  const install = () => performIncrementalUpdate({
+    rebuildUi: false, killAndRelaunch: false, appBundle: resources, hostSrc, hostDest, repoRoot,
+    landingJournalPath: join(resources, 'absent.json'), sourceCommit: NEW_COMMIT,
+    infoPlist: join(resources, 'Info.plist'), asarBackupDirectory: join(resources, 'backup'),
+  })
+
+  const before = await hostSourceStamp(hostDest)
+  const update = await install()
+  assert.ok(update.changed.includes('app.asar::src/host-launch.mjs'))
+  assert.ok(update.changed.some((file) => file.startsWith('host/')), 'idle updater must check Host retirement')
+  const after = await hostSourceStamp(hostDest)
+  assert.ok(after)
+  assert.notEqual(after, before)
+  assert.equal(await readFile(join(hostDest, 'server.mjs'), 'utf8'), server['server.mjs'])
+  assert.equal(JSON.parse(await readFile(join(hostDest, 'code-version.json'), 'utf8')).sourceCommit, NEW_COMMIT)
+  assert.equal((await install()).total, 0)
+  assert.equal(await hostSourceStamp(hostDest), after)
+
+  await writeFiles(desktop, { 'src/preload.cjs': 'module.exports = "another preload"\n' })
+  assert.deepEqual((await install()).changed, ['app.asar::src/preload.cjs'])
+  assert.equal(await hostSourceStamp(hostDest), after, 'a preload edit does not retire the Host')
+
+  await writeFiles(desktop, { 'src/host-bootstrap.mjs': 'export const bootstrap = 2\n' })
+  assert.ok((await install()).changed.includes('desktop-host-bootstrap.mjs'))
+  assert.notEqual(await hostSourceStamp(hostDest), after)
 })
 
 test('verifyAppLaunch requires the shell to stay running', async () => {

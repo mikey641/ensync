@@ -13,7 +13,7 @@
  */
 import { execFile as execFileCallback, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, readdir, rm, mkdir, copyFile, access, symlink } from 'node:fs/promises'
+import { readFile, readdir, rm, mkdir, copyFile, access, symlink, utimes } from 'node:fs/promises'
 import { join, dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -475,10 +475,6 @@ export async function performIncrementalUpdate({
 
   const hostChanged = await updateHostFiles({ src: hostSrc, dest: hostDest })
   changed.push(...hostChanged)
-  if (hostChanged.length > 0 && sourceCommit) {
-    // Not an .mjs file, so it never changes the Host's own code stamp.
-    await writeHostCodeVersion({ hostDest, commit: sourceCommit }).catch(() => {})
-  }
   if (hostSrc === HOST_SRC || repoRoot !== REPO_ROOT) {
     changed.push(...await updateRuntimeFiles({ repoRoot, resources: dirname(hostDest) }))
   }
@@ -498,6 +494,20 @@ export async function performIncrementalUpdate({
       backupDirectory: asarBackupDirectory,
     })
     changed.push(...preparedAsar.changedFiles.map((file) => `app.asar::${file}`))
+  }
+
+  // A detached Host keeps the launch policy it started with, even when the
+  // shell reloads app.asar. Older Hosts watch only host/*.mjs sizes and mtimes.
+  // Refresh the entry point's stamp so the existing idle-only retirement path
+  // also picks up a new launcher or bootstrap with otherwise identical modules.
+  if (hostChanged.length === 0 && (changed.includes('app.asar::src/host-launch.mjs')
+    || changed.includes('desktop-host-bootstrap.mjs'))) {
+    const now = new Date()
+    await utimes(join(hostDest, 'server.mjs'), now, now)
+    changed.push('host/server.mjs')
+  }
+  if (sourceCommit && changed.some((file) => file.startsWith('host/'))) {
+    await writeHostCodeVersion({ hostDest, commit: sourceCommit }).catch(() => {})
   }
 
   let relaunched = false

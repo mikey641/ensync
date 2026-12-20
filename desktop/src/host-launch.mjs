@@ -54,7 +54,9 @@ export function launchAgentPlist({ label, programArguments, environment, working
     '<key>KeepAlive</key><false/>',
     // Chat runs the Host spawned must not be killed with its process group.
     '<key>AbandonProcessGroup</key><true/>',
-    '<key>ProcessType</key><string>Standard</string>',
+    // The desktop waits on loopback HTTP, so XPC cannot promote this job on demand.
+    // Standard throttles disk I/O under load, including the CLI login checks.
+    '<key>ProcessType</key><string>Interactive</string>',
     '</dict></plist>',
     '',
   ].join('\n')

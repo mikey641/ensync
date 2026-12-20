@@ -86,6 +86,8 @@ test('the launchd strategy keeps secrets out of argv and the plist and removes t
   await assert.rejects(access(bootstrapCall[3]), { code: 'ENOENT' })
 
   assert.doesNotMatch(loadedPlist, /secret-token/)
+  assert.match(loadedPlist, /<key>ProcessType<\/key><string>Interactive<\/string>/,
+    'the desktop waits on local HTTP, so launchd must schedule the Host as interactive')
   assert.deepEqual(plistStrings(loadedPlist, 'ProgramArguments'), [
     '/Applications/Ensync.app/Contents/MacOS/Ensync',
     '/Applications/Ensync.app/Contents/Resources/desktop-host-bootstrap.mjs',
