@@ -1,3 +1,5 @@
+import { fileCitationAt } from './fileCitation.mjs'
+
 const ESCAPABLE = new Set('\\`*_{}[]()#+-.!|~<>')
 const MAX_BLOCK_DEPTH = 16
 const MAX_INLINE_DEPTH = 8
@@ -170,6 +172,17 @@ function parseInlineInternal(text, depth) {
     }
 
     if (depth < MAX_INLINE_DEPTH) {
+      if (char === ':') {
+        const citation = fileCitationAt(text, index)
+        if (citation) {
+          const { file, next } = citation
+          if (file) nodes.push({ type: 'link', href: file.path, content: [{ type: 'text', text: file.label }] })
+          else pushText(nodes, text.slice(index, next))
+          index = next
+          continue
+        }
+      }
+
       if (char === '!' && text[index + 1] === '[') {
         const match = IMAGE_RE.exec(text.slice(index))
         if (match) {

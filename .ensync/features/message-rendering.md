@@ -45,6 +45,10 @@ Link and file-opening rules:
   their collapsed preview and browser mode keep bare paths as text.
 - Images with `http(s)` sources render inline (lazy-loaded, size-capped); local-path
   images render as an openable file chip — the OS viewer is the display surface.
+- Codex file citations in prose (`:codex-file-citation{path="/tmp/report.pdf" purpose="output"}`
+  or `purpose="source"`) use the same local file actions in both renderers. Show just the
+  filename, including in collapsed previews. Keep the complete absolute path for the
+  action, leave code examples literal and preserve the original message for copying.
 
 Every prose block keeps the bidirectional-text contract from display preferences:
 `dir="auto"` plus `unicode-bidi: plaintext` on paragraphs, headings, list items, table

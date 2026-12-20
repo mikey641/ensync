@@ -1,3 +1,5 @@
+import { fileCitationAt } from './fileCitation.mjs'
+
 const LINE_ENDING = /(?:\r\n|\n|\r)$/
 const INDENTED_CODE = /^ {4,}/
 const DELIMITER_CELL = /^:?-+:?$/
@@ -633,10 +635,9 @@ export function parseInline(value) {
 const FILE_URL_PREFIX = 'file://'
 const HTTPS_URL_PREFIX = 'https://'
 
-// Markdown inline link with an optional <angle-bracketed> destination, a
-// Markdown autolink, or a bare https URL. Nothing else becomes clickable, so a
-// destination an agent wrote can never resolve to a script-bearing scheme.
-const INLINE_LINK_PATTERN = /\[([^\]\n]*)\]\((<[^<>\n]*>|[^\s()]*)\)|<(https:\/\/[^\s<>]+)>|(https:\/\/[^\s<>"'`]+)/g
+// Skip code spans and consume file citations before scanning their contents
+// for Markdown links, autolinks and bare https URLs.
+const INLINE_LINK_PATTERN = /`+|:codex-file-citation\{|\[([^\]\n]*)\]\((<[^<>\n]*>|[^\s()]*)\)|<(https:\/\/[^\s<>]+)>|(https:\/\/[^\s<>"'`]+)/g
 
 function encodeFilePathSegment(segment) {
   return segment.replace(
@@ -741,7 +742,20 @@ export function parseInlineSegments(value) {
     let label = null
     let target = null
 
-    if (match[2] !== undefined) {
+    if (match[0][0] === '`') {
+      const span = codeSpanAt(content, match.index)
+      if (span) INLINE_LINK_PATTERN.lastIndex = span.next
+      continue
+    }
+    if (match[0][0] === ':') {
+      const citation = fileCitationAt(content, match.index)
+      if (!citation) continue
+      INLINE_LINK_PATTERN.lastIndex = citation.next
+      if (!citation.file) continue
+      target = citation.file.path
+      label = citation.file.label
+      consumed = citation.next - match.index
+    } else if (match[2] !== undefined) {
       label = match[1]
       target = match[2].startsWith('<') && match[2].endsWith('>') ? match[2].slice(1, -1) : match[2]
     } else if (match[3] !== undefined) {

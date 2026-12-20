@@ -476,10 +476,15 @@ export function MessageContent({ content, collapsible = false, projectPath, onOp
     const plainText = blocks
       .map((block) => {
         if (block.type === 'code') return block.code
-        if (block.type === 'paragraph' || block.type === 'heading') return block.text
+        if (block.type === 'paragraph' || block.type === 'heading') {
+          return parseInlineSegments(block.text)
+            .map(segment => segment.type === 'link' ? segment.label : segment.text)
+            .join('')
+        }
         return ''
       })
-      .join('')
+      .filter(Boolean)
+      .join('\n')
       .trim()
     const characters = Array.from(plainText)
     return characters.length > 540
