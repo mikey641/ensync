@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ProviderStatusService } from './providers.mjs'
+import {
+  ProviderStatusService, parseCodexAuthentication, probeClaudeAuthentication, probeCodexAuthentication,
+} from './providers.mjs'
+import { loginCheckFailure, providerLoginLabel, providerLoginSummary } from '../src/lib/providerLoginText.mjs'
 
 function status(provider, generation) {
   return { id: provider.id, generation }
@@ -175,6 +178,81 @@ test('a retained percentage is dropped when the provider stops being authenticat
 
   const [uninstalled] = await service.list({ refresh: true })
   assert.equal(uninstalled.usage.usedPercent, null)
+})
+
+test('a login timeout retains a dated meter without restoring login or routing', async () => {
+  for (const [id, probe, expectedArgs] of [
+    ['codex', probeCodexAuthentication, ['login', 'status']],
+    ['claude', probeClaudeAuthentication, ['auth', 'status', '--json']],
+  ]) {
+    const authentication = await probe(id, '2026-08-10T18:01:00.000Z', {
+      runProcess: async (command, args, options) => {
+        assert.equal(command, id)
+        assert.deepEqual(args, expectedArgs)
+        assert.equal(options.timeoutMs, 20_000)
+        return { timedOut: true, exitCode: null }
+      },
+    })
+    assert.equal(authentication.state, 'unavailable')
+    assert.equal(authentication.timedOut, true)
+    const timeout = blanked({ id, authentication, connectionState: 'checking_failed' })
+    const readings = [{ ...verified(23), id }, timeout, timeout]
+    let clock = 0
+    const service = new ProviderStatusService({
+      definitions: [{ id }],
+      inspectProvider: async () => readings.shift(),
+      now: () => clock,
+    })
+    const [initial] = await service.list()
+    clock += 15 * 60_000
+    const stale = await service.get(id, { refresh: true })
+    assert.equal(stale.usage.usedPercent, 23)
+    assert.equal(stale.usage.stale, true)
+    assert.equal(stale.usage.checkedAt, initial.usage.checkedAt)
+    assert.equal(stale.connectionState, 'checking_failed')
+    assert.equal(stale.authentication.state, 'unavailable')
+    clock += 16 * 60_000
+    const [expired] = await service.list({ refresh: true })
+    assert.equal(expired.usage.usedPercent, null)
+  }
+})
+
+test('a timeout cannot supply a reading after logout, CLI removal, plan change or an invalid reply', async () => {
+  const signedOut = parseCodexAuthentication({ exitCode: 0, stdout: 'Not logged in' })
+  assert.equal(signedOut.state, 'not_authenticated')
+  const timeout = blanked({ authentication: { state: 'unavailable', timedOut: true } })
+  for (const change of [
+    { authentication: signedOut },
+    { installed: false, authentication: timeout.authentication },
+    { authentication: { state: 'authenticated', exactPlan: 'pro' } },
+    { authentication: { state: 'unavailable' } },
+  ]) {
+    const readings = [timeout, verified(23), timeout, blanked(change), timeout]
+    const service = new ProviderStatusService({
+      definitions: [{ id: 'claude' }],
+      inspectProvider: async () => readings.shift(),
+    })
+    for (const expected of [null, 23, 23, null, null]) {
+      const [p] = await service.list({ refresh: true })
+      assert.equal(p.usage.usedPercent, expected)
+    }
+  }
+})
+
+test('the usage dashboard separates failed login checks, sign-outs and authenticated accounts', () => {
+  const failed = { installed: true, routeKind: 'subscription', authenticationState: 'unavailable', status: 'Claude auth status timed out.' }
+  const signedIn = { ...failed, connected: false, authenticationState: 'authenticated' }
+  const signedOut = { ...failed, authenticationState: 'not_authenticated' }
+  assert.equal(providerLoginSummary([failed, failed]), 'Login checks incomplete')
+  assert.equal(providerLoginSummary([signedIn, failed]), '1 authenticated · 1 unverified')
+  assert.equal(providerLoginSummary([signedIn, signedIn]), '2 authenticated CLIs')
+  assert.equal(providerLoginSummary([signedOut, signedOut]), '0 authenticated CLIs')
+  assert.equal(providerLoginSummary([{ ...failed, installed: null }]), 'Checking logins…')
+  assert.equal(providerLoginLabel(failed), 'Login unverified')
+  assert.equal(loginCheckFailure(failed), failed.status)
+  assert.equal(loginCheckFailure(signedOut), null)
+  assert.equal(providerLoginLabel(signedOut), 'Not authenticated')
+  assert.equal(providerLoginLabel(signedIn), 'Authenticated')
 })
 
 test('an invalidation during a probe reruns once before publishing fresh status', async () => {

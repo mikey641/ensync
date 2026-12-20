@@ -1,4 +1,5 @@
-import { findExecutable, runProcess } from './command.mjs'
+import { Worker } from 'node:worker_threads'
+import { findExecutable, runProcess, subscriptionEnvironment } from './command.mjs'
 import { parseCodexAppServerProbe, probeCodexAppServer } from './codex-app-server.mjs'
 import { probeClaudeUsage } from './claude-usage.mjs'
 import { probeCopilotAuthentication } from './copilot-auth.mjs'
@@ -438,9 +439,10 @@ function now() {
   return new Date().toISOString()
 }
 
-function unavailableAuthentication(reason, checkedAt) {
+function unavailableAuthentication(reason, checkedAt, timedOut = false) {
   return {
     state: 'unavailable',
+    ...(timedOut ? { timedOut: true } : {}),
     method: null,
     reason,
     source: 'cli',
@@ -523,9 +525,11 @@ export function parseCodexAuthentication(result, checkedAt = now()) {
     return unavailableAuthentication(
       result.timedOut ? 'Codex login status timed out.' : 'Codex login status could not be started.',
       checkedAt,
+      result.timedOut,
     )
   }
-  if (result.exitCode === 0 && lower.includes('logged in')) {
+  const signedOut = lower.includes('not logged in') || lower.includes('not authenticated')
+  if (result.exitCode === 0 && !signedOut && /^\s*logged in\b/im.test(output)) {
     return {
       state: 'authenticated',
       method: lower.includes('chatgpt') ? 'ChatGPT login' : 'CLI login',
@@ -535,7 +539,7 @@ export function parseCodexAuthentication(result, checkedAt = now()) {
       exactPlan: null,
     }
   }
-  if (lower.includes('not logged in') || lower.includes('not authenticated')) {
+  if (signedOut) {
     return {
       state: 'not_authenticated',
       method: null,
@@ -548,8 +552,17 @@ export function parseCodexAuthentication(result, checkedAt = now()) {
   return unavailableAuthentication('Codex returned no recognized authentication status.', checkedAt)
 }
 
-async function probeCodexAuthentication(executable, checkedAt) {
-  return parseCodexAuthentication(await runProcess(executable, ['login', 'status']), checkedAt)
+// CLI startup and account reads can exceed the generic process timeout while
+// other chats are running. Only the read-only status commands get this budget.
+const LOGIN_STATUS_TIMEOUT_MS = 20_000
+const CODEX_ACCOUNT_TIMEOUT_MS = 30_000
+
+export async function probeCodexAuthentication(executable, checkedAt, options = {}) {
+  const run = options.runProcess ?? runProcess
+  return parseCodexAuthentication(
+    await run(executable, ['login', 'status'], { timeoutMs: LOGIN_STATUS_TIMEOUT_MS }),
+    checkedAt,
+  )
 }
 
 export function parseClaudeAuthentication(result, checkedAt = now()) {
@@ -557,6 +570,7 @@ export function parseClaudeAuthentication(result, checkedAt = now()) {
     return unavailableAuthentication(
       result.timedOut ? 'Claude auth status timed out.' : 'Claude auth status could not be started.',
       checkedAt,
+      result.timedOut,
     )
   }
 
@@ -597,7 +611,7 @@ export async function probeClaudeAuthentication(executable, checkedAt, options =
   for (let attempt = 0; attempt <= CLAUDE_NOT_AUTHENTICATED_RECHECKS; attempt += 1) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, pauseMs))
     authentication = parseClaudeAuthentication(
-      await run(executable, ['auth', 'status', '--json']),
+      await run(executable, ['auth', 'status', '--json'], { timeoutMs: LOGIN_STATUS_TIMEOUT_MS }),
       checkedAt,
     )
     if (authentication.state !== 'not_authenticated') return authentication
@@ -845,7 +859,32 @@ function usageFor(provider, authentication, checkedAt) {
   }
 }
 
-async function inspectProvider(provider) {
+// A busy Host can process an expired timer before it drains already available
+// CLI output. Give each desktop provider its own event loop for that one read.
+// The Host still owns the cache, invalidation and per-provider single flight.
+function inspectProviderStatus(provider) {
+  if ((provider.id !== 'codex' && provider.id !== 'claude')
+    || provider !== getProviderDefinition(provider.id)) return inspectProvider(provider)
+
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./provider-inspection-worker.mjs', import.meta.url), {
+      workerData: provider.id,
+      execArgv: [],
+      env: subscriptionEnvironment(),
+    })
+    const exitedEarly = (code) => {
+      reject(new Error(`${provider.name} status worker exited without a result (code ${code}).`))
+    }
+    worker.once('exit', exitedEarly)
+    worker.once('error', reject)
+    worker.once('message', (status) => {
+      worker.off('exit', exitedEarly)
+      resolve(status)
+    })
+  })
+}
+
+export async function inspectProvider(provider) {
   const checkedAt = now()
   const commandCandidates = [provider.command, ...(provider.commandAliases ?? [])]
   let executable = null
@@ -917,7 +956,7 @@ async function inspectProvider(provider) {
   const ampUsage = provider.id === 'amp' ? (ampAccount?.usage ?? null) : null
   const antigravityUsage = provider.id === 'antigravity' ? (antigravityAccount?.usage ?? null) : null
   const codexAppServerResult = provider.id === 'codex' && authentication.state === 'authenticated'
-    ? await probeCodexAppServer(executable)
+    ? await probeCodexAppServer(executable, { timeoutMs: CODEX_ACCOUNT_TIMEOUT_MS })
     : null
   const codexProbe = codexAppServerResult
     ? parseCodexAppServerProbe(codexAppServerResult.responses, checkedAt)
@@ -1036,7 +1075,7 @@ function retainedUsage(usage) {
   return {
     ...usage,
     stale: true,
-    reason: `${usage.reason} This refresh's quota probe returned nothing, so Ensync kept the last verified reading rather than blanking it; it was measured at ${usage.checkedAt}.`,
+    reason: `${usage.reason} This check returned no new quota. The last verified reading was measured at ${usage.checkedAt}.`,
   }
 }
 
@@ -1057,7 +1096,7 @@ export class ProviderStatusService {
     this.#cacheDurationMs = options.cacheDurationMs ?? 60_000
     // Disabled providers are never probed, so their CLIs are never spawned.
     this.#definitions = options.definitions ?? enabledProviderDefinitions()
-    this.#inspect = options.inspectProvider ?? inspectProvider
+    this.#inspect = options.inspectProvider ?? inspectProviderStatus
     this.#verifiedUsageRetentionMs = options.verifiedUsageRetentionMs ?? VERIFIED_USAGE_RETENTION_MS
     this.#now = options.now ?? (() => Date.now())
   }
@@ -1072,7 +1111,13 @@ export class ProviderStatusService {
       }
       const retained = this.#verifiedUsage.get(provider?.id)
       if (!retained) return provider
-      if (retained.evidenceKey !== evidenceKey
+      // A timed-out login check supplies no new account evidence. Keep only
+      // the dated meter, never a successful login or routing eligibility.
+      const loginTimedOut = provider.installed && provider.authentication?.state === 'unavailable'
+        && provider.authentication.timedOut === true && retained.evidenceKey === 'installed:authenticated'
+      const plan = provider.authentication?.exactPlan ?? provider.usage?.plan
+      const planChanged = plan && retained.usage.plan && plan !== retained.usage.plan
+      if ((!loginTimedOut && retained.evidenceKey !== evidenceKey) || planChanged
         || currentMs - retained.capturedAtMs > this.#verifiedUsageRetentionMs) {
         this.#verifiedUsage.delete(provider.id)
         return provider

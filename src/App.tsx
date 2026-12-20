@@ -195,6 +195,7 @@ import { extractEnsyncContinuation } from './lib/ensyncContinuation.mjs'
 import { chatAutoScrollContentRevision } from './lib/chatAutoScroll.mjs'
 import { nextProviderRefreshDelay } from './lib/providerRefreshPolicy.mjs'
 import { providerResetText } from './lib/providerResetText.mjs'
+import { loginCheckFailure, providerLoginLabel, providerLoginSummary } from './lib/providerLoginText.mjs'
 import { PROJECT_COLORS, projectColor } from './lib/projectColors.mjs'
 import {
   conversationWorkspaceKey,
@@ -576,10 +577,19 @@ function providersForTarget(providers: Provider[], target: ExecutionTarget): Pro
       ...provider,
       installed: remote?.installed ?? false,
       connected,
+      authenticationState: remote?.authentication?.state ?? 'unavailable',
+      accountLogin: null,
       model: null,
       availableModels: [],
       plan: remote?.authentication?.exactPlan ?? null,
       usage: null,
+      usageStale: false,
+      usageCheckedAt: null,
+      sessionUsedPercent: null,
+      sessionResetLabel: null,
+      resetsIn: null,
+      resetLabel: null,
+      resetWindow: null,
       usageSource: 'unavailable',
       usageKind: 'unavailable',
       usageDetails: [],
@@ -7919,20 +7929,25 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
   const [refreshing, setRefreshing] = useState(false)
   const routeProviders = orderedAutomaticProviders(providers, fallbackProviderOrder)
     .filter((provider) => provider.connected && supportsChat(provider))
-  const authenticatedCount = providers.filter((provider) => provider.connected).length
+  const loginSummary = providerLoginSummary(providers)
   const checkedAt = providers.find((provider) => provider.checkedAt)?.checkedAt
 
   const providerMeta = (provider: Provider) => {
+    if (provider.installed === null) return 'Checking installation…'
     const reportedAccountDetails = [provider.plan, provider.model].filter((value): value is string => Boolean(value))
     if (reportedAccountDetails.length > 0) return reportedAccountDetails.join(' · ')
     if (provider.routeKind === 'local') return provider.installed ? 'Local runtime detected' : 'Not installed'
     if (provider.connected) return provider.accountLogin ? `Connected as ${provider.accountLogin}` : 'Authenticated subscription'
     if (provider.id === 'copilot' && provider.installed) return provider.authenticationState === 'not_authenticated' ? 'Not authenticated' : 'Account check unavailable'
-    if (provider.installed) return provider.authenticationState === 'not_authenticated' ? 'Not authenticated' : 'Installed · login not checked'
+    if (provider.installed) return 'Installed'
     return 'Not installed'
   }
 
   const compactUsageReason = (provider: Provider) => {
+    const failure = loginCheckFailure(provider)
+    if (failure) return failure
+    if (provider.installed === null) return 'Waiting for a status check.'
+    if (provider.authenticationState === 'not_authenticated') return 'Sign in to check usage.'
     if (provider.usageKind === 'local_runtime') return 'Local runtime; no subscription quota.'
     if (provider.usageKind === 'session_only') return 'Only per-run usage is available.'
     if (provider.usageKind === 'unavailable') return 'No machine-readable quota data.'
@@ -7945,9 +7960,10 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
   // but it is never presented as this refresh's reading.
   const staleUsageNote = (provider: Provider) => {
     const measuredAt = provider.usageCheckedAt ? new Date(provider.usageCheckedAt) : null
-    return measuredAt && !Number.isNaN(measuredAt.getTime())
-      ? `Last verified ${measuredAt.toLocaleTimeString()}; this check returned no quota data.`
-      : 'Last verified earlier; this check returned no quota data.'
+    const time = measuredAt && !Number.isNaN(measuredAt.getTime())
+      ? `at ${measuredAt.toLocaleTimeString()}`
+      : 'earlier'
+    return `${loginCheckFailure(provider) ?? 'Quota check unavailable.'} Last verified ${time}.`
   }
 
   const refresh = async () => {
@@ -7970,12 +7986,12 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal usage-modal" onMouseDown={(event) => event.stopPropagation()}>
         <div className="modal__header compact"><div><span className="eyebrow">CLI TELEMETRY</span><h2>Provider status and usage</h2><p>Only verified CLI values are shown. Unreported values stay blank.</p></div><button className="icon-button" aria-label="Close usage dashboard" onClick={onClose}><X size={19} /></button></div>
-        <div className="usage-summary"><div><span className={`live-pulse ${hostOnline ? '' : 'live-pulse--offline'}`} /><p><strong>{hostOnline ? `${authenticatedCount} authenticated CLIs` : 'Ensync Host offline'}</strong><small>{checkedAt ? `Checked ${new Date(checkedAt).toLocaleTimeString()}` : 'No verified check yet'}</small></p></div><button onClick={refresh} disabled={refreshing || !hostOnline}><RotateCw className={refreshing ? 'spin' : ''} size={14} /> Refresh status</button></div>
+        <div className="usage-summary"><div><span className={`live-pulse ${hostOnline ? '' : 'live-pulse--offline'}`} /><p><strong>{hostOnline ? loginSummary : 'Ensync Host offline'}</strong><small>{checkedAt ? `Checked ${new Date(checkedAt).toLocaleTimeString()}` : 'No verified check yet'}</small></p></div><button onClick={refresh} disabled={refreshing || !hostOnline}><RotateCw className={refreshing ? 'spin' : ''} size={14} /> Refresh status</button></div>
         <div className="usage-modal__body">
           <div className="plan-cards">
             {providers.map((provider) => (
               <div className={`plan-card ${shownUsage(provider) !== null && shownUsage(provider)! >= 90 ? 'plan-card--warning' : ''}`} key={provider.id}>
-                <div className="plan-card__head"><ProviderMark provider={provider} /><div><strong>{provider.name}</strong><small>{providerMeta(provider)}</small></div><span className={`source-badge ${provider.usageSource}`}>{provider.usageSource === 'cli' ? 'CLI' : 'No CLI data'}</span></div>
+                <div className="plan-card__head"><ProviderMark provider={provider} /><div><strong>{provider.name}</strong><small>{providerMeta(provider)}</small></div><span className={`source-badge ${provider.usageSource}`}>{provider.usageStale ? 'Last verified' : provider.usageSource === 'cli' ? 'CLI' : 'No CLI data'}</span></div>
                 <div className="plan-usage">{provider.usage !== null
                   ? <><strong>{shownUsage(provider)}%</strong><span>{sessionReported(provider) ? 'of current session used' : 'of current window used'}</span></>
                   : provider.usageKind === 'local_runtime'
@@ -7985,9 +8001,9 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
                       : <><strong>—</strong><span>quota unavailable</span></>}</div>
                 <div className={`plan-meter ${provider.usage === null ? 'plan-meter--unknown' : ''}`}>{provider.usage !== null && <i style={{ width: `${shownUsage(provider)}%`, background: provider.color }} />}</div>
                 {provider.usageDetails.length > 0 && <dl className="usage-details">{provider.usageDetails.map((item) => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>}
-                <div className="plan-card__foot"><span>{sessionReported(provider) && provider.sessionResetLabel ? <strong>{`Current session resets ${provider.sessionResetLabel}`}</strong> : providerResetText(provider) ? <strong>{providerResetText(provider)}</strong> : 'Reset not reported'}</span><span>{provider.routeKind === 'local' ? (provider.installed ? 'Local runtime' : 'Not installed') : provider.connected ? 'Authenticated' : provider.installed ? provider.authenticationState === 'not_authenticated' ? 'Not authenticated' : 'Login not checked' : 'Not installed'}</span></div>
+                <div className="plan-card__foot"><span>{sessionReported(provider) && provider.sessionResetLabel ? <strong>{`Current session resets ${provider.sessionResetLabel}`}</strong> : providerResetText(provider) ? <strong>{providerResetText(provider)}</strong> : 'Reset not reported'}</span><span>{providerLoginLabel(provider)}</span></div>
                 {provider.usage === null
-                  ? <p className="usage-unavailable-reason" title={provider.usageReason}>{compactUsageReason(provider)}</p>
+                  ? <p className="usage-unavailable-reason" title={loginCheckFailure(provider) ?? provider.usageReason}>{compactUsageReason(provider)}</p>
                   : provider.usageStale && <p className="usage-unavailable-reason" title={provider.usageReason}>{staleUsageNote(provider)}</p>}
               </div>
             ))}
@@ -8000,7 +8016,7 @@ function UsageDashboard({ providers, modelTelemetry, hostOnline, onRefresh, auto
             })}
           </section>
           <div className="route-card"><div className="route-card__head"><div><h3>Automatic plan routing</h3><p>{autoFallback ? 'Uses your saved top-to-bottom priority and safely advances after a verified pre-activity failure.' : 'Automatic fallback is currently disabled.'}</p></div><span className={autoFallback ? 'route-on' : 'route-off'}>{autoFallback ? 'ON' : 'OFF'}</span></div><div className="route-line">{routeProviders.map((provider, index) => <div className="route-node" key={provider.id}><span>{index + 1}</span><ProviderMark provider={provider} small /><strong>{provider.name}</strong>{index < routeProviders.length - 1 && <ArrowRight size={15} />}</div>)}</div></div>
-          <div className="usage-note"><CircleHelp size={15} /><p><strong>Why meters are blank</strong><span>Most CLIs do not expose safe account-quota data. Ensync leaves it blank instead of estimating it; verified runtime limit errors may still trigger fallback.</span></p></div>
+          <div className="usage-note"><CircleHelp size={15} /><p><strong>About usage meters</strong><span>If a check times out, Ensync can show the last verified reading for up to 30 minutes. A blank meter means there’s no verified reading. Refresh status to check again.</span></p></div>
         </div>
         <div className="modal__footer"><span className="saved-note"><Wifi size={13} /> {hostOnline ? 'Status read from local CLIs' : 'No host telemetry'}</span><button className="button button--primary" onClick={onClose}>Done</button></div>
       </div>

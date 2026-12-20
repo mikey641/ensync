@@ -1,7 +1,7 @@
 ---
 name: Provider API and automation research
 description: Dated first-party interface, authentication, billing, and readiness evidence for every Ensync provider.
-last_verified: 2026-09-10
+last_verified: 2026-12-20
 ---
 
 # Provider API and automation research
@@ -25,6 +25,12 @@ Every provider-facing change must record one of `supported`, `discovery_only`, o
 9. macOS and Windows command, credential-store, process-tree, sandbox, and updater behavior.
 
 Unknown capability remains explicit and disabled. An API key is never treated as proof that a request will use included subscription capacity.
+
+## Desktop status review (2026-12-20)
+
+The [Codex CLI reference](https://developers.openai.com/codex/cli/reference/) describes `codex login status`. The [app-server reference](https://developers.openai.com/codex/app-server/) documents the separate `account/rateLimits/read` request. Claude Code documents [auth status](https://code.claude.com/docs/en/cli-reference) and the [usage command](https://code.claude.com/docs/en/commands). On macOS, Codex 0.178.0 took more than six seconds for a successful account read. Claude Code 2.1.351 returned its weekly usage even when no session figure was present. A timeout supplies no login verdict.
+
+Catalog review against the contract above keeps Codex, Claude Code and Factory Droid `supported` for existing chat adapters. Only Codex and Claude Code are enabled by default and get isolated status checks. GitHub Copilot CLI, Cursor Agent, Antigravity, Jules, Kimi Code, Kiro CLI, Junie, GitLab Duo, Oz, Amp, Auggie, Qoder, CodeBuddy and Ollama remain `discovery_only`. No changes to installation, billing eligibility, execution, session handling, tools, cancellation, containment, SSH or update paths. The same fixed CLI commands and subscription environment apply on macOS and Windows. Live checks covered macOS.
 
 ## First-party interface matrix
 
