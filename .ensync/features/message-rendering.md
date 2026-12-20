@@ -5,13 +5,21 @@ description: Markdown conversation rendering and native file/link opening rules.
 
 # Message rendering
 
-Conversation messages render Markdown through a dependency-free parser in
-`src/lib/markdown.mjs` (unit-tested via `host/markdown-rendering.test.mjs`), not a
-third-party markdown library. Fenced code is split out first by the existing
-`parseMessageContent` fence parser, so code is never reinterpreted; prose that matches no
-construct stays a paragraph with its exact line breaks. Raw HTML in messages is never
-parsed or injected — the renderer builds React elements only, and
-`dangerouslySetInnerHTML` is banned by test.
+Desktop and phone share the Markdown parser in `src/lib/markdown.mjs`. The browser
+file viewer uses `src/lib/messageContent.mjs`. Both preserve fenced and inline code,
+leave unmatched prose intact and render text through React or DOM nodes. Raw HTML
+in messages is never injected.
+
+Both parsers use `src/lib/messageDirectives.mjs` for Markdown directives. The
+micromark and mdast directive extensions locate the original source ranges, including
+double-colon updates pasted into a sentence. A Codex file citation shows the filename
+and optional page number. Desktop uses the existing native reveal button, browser
+mode uses the file viewer and phone shows an inert filename. Browser completion
+and other titled updates show the title as plain text. Never interpret attributes
+as commands, HTML or new Markdown. Search and previews use the visible labels.
+Copy, the full latest-prompt dialog, stored text and provider input retain the source.
+See `host/message-directives.test.mjs`. Keep the parser versions aligned in both
+package locks because the mobile build also runs in isolation.
 
 Supported structure: ATX headings, paragraphs, GFM pipe tables (with per-column
 alignment and a horizontally scrollable wrapper), ordered/unordered lists with nesting,

@@ -28,6 +28,7 @@ function inline(nodes, cursor) {
     switch (node.type) {
       case 'text': fragment.append(directional(node.text, cursor)); break
       case 'code': fragment.append(el('code', { dir: 'ltr' }, [node.text])); break
+      case 'citation': fragment.append(el('bdi', { class: 'md-path', dir: 'ltr' }, [node.label])); break
       case 'strong': fragment.append(el('strong', {}, [inline(node.content, cursor)])); break
       case 'em': fragment.append(el('em', {}, [inline(node.content, cursor)])); break
       case 'del': fragment.append(el('del', {}, [inline(node.content, cursor)])); break

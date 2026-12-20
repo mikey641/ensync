@@ -2,6 +2,7 @@ import { createElement, Fragment, useEffect, useId, useMemo, useState, type CSSP
 import { Check, ChevronDown, ChevronUp, Copy } from 'lucide-react'
 import { createBidiCursor } from '../lib/bidiText.mjs'
 import type { BidiCursor } from '../lib/bidiText.mjs'
+import { directiveText } from '../lib/messageDirectives.mjs'
 import { classifyLinkTarget, filePathFromText, parseMarkdown } from '../lib/markdown.mjs'
 import type { InlineNode, MarkdownBlock } from '../lib/markdown.mjs'
 import {
@@ -125,6 +126,7 @@ function inlineText(nodes: InlineNode[]): string {
     if (node.type === 'text' || node.type === 'code') return node.text
     if (node.type === 'image') return node.alt
     if (node.type === 'path') return node.path
+    if (node.type === 'citation') return node.label
     return inlineText(node.content)
   }).join('')
 }
@@ -160,6 +162,10 @@ function renderInline(nodes: InlineNode[], projectPath: string | null | undefine
       }
       case 'path':
         return <FileChip key={key} display={node.path} path={node.path} line={null} projectPath={projectPath} />
+      case 'citation':
+        return canOpenNatively()
+          ? <FileChip key={key} display={node.label} path={node.path} line={null} projectPath={projectPath} />
+          : <code key={key} className="message-inline-code" dir="ltr">{node.label}</code>
       case 'image': {
         const target = classifyLinkTarget(node.src)
         if (target.kind === 'external' && !/^mailto:/i.test(target.url)) {
@@ -310,10 +316,13 @@ function renderMessageInline(nodes: MessageInlineNode[], cursor: BidiCursor): Re
 function renderInlineText(text: string, onOpenFile?: (path: string) => void): ReactNode {
   const cursor = createBidiCursor()
   const segments = parseInlineSegments(text)
-  if (segments.some((segment) => segment.type === 'link')) {
-    return segments.map((segment, position) => (segment.type === 'link'
-      ? renderInlineLink(segment, cursor, position, onOpenFile)
-      : <Fragment key={position}>{renderMessageInline(parseInline(segment.text), cursor)}</Fragment>))
+  if (segments.some((segment) => segment.type !== 'text')) {
+    return segments.map((segment, position) => {
+      if (segment.type === 'link') return renderInlineLink(segment, cursor, position, onOpenFile)
+      return <Fragment key={position}>{segment.type === 'status'
+        ? renderDirectional(segment.text, cursor)
+        : renderMessageInline(parseInline(segment.text), cursor)}</Fragment>
+    })
   }
   return renderMessageInline(parseInline(text), cursor)
 }
@@ -322,7 +331,7 @@ function renderInlineText(text: string, onOpenFile?: (path: string) => void): Re
 function hasInlineMarkup(text: string): boolean {
   const nodes = parseInline(text)
   if (nodes.length !== 1 || nodes[0].type !== 'text' || nodes[0].text !== text) return true
-  return parseInlineSegments(text).some((segment) => segment.type === 'link')
+  return parseInlineSegments(text).some((segment) => segment.type !== 'text')
 }
 
 function StructuredTable({ header, alignments, rows, onOpenFile }: {
@@ -476,7 +485,7 @@ export function MessageContent({ content, collapsible = false, projectPath, onOp
     const plainText = blocks
       .map((block) => {
         if (block.type === 'code') return block.code
-        if (block.type === 'paragraph' || block.type === 'heading') return block.text
+        if (block.type === 'paragraph' || block.type === 'heading') return directiveText(block.text)
         return ''
       })
       .join('')

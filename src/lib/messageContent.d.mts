@@ -23,6 +23,7 @@ export type MessageInlineLink =
 
 export type MessageInlineSegment =
   | { type: 'text'; text: string }
+  | { type: 'status'; text: string }
   | MessageInlineLink
 
 export function isLongMessageContent(value: unknown): boolean

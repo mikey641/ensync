@@ -1,3 +1,5 @@
+import { directiveText } from './messageDirectives.mjs'
+
 // A provisional label while the first reply is in flight, and an offline
 // fallback for older chats which predate the title field in the handoff.
 const preamble = /^(?:please\s+)?(?:first[,:]?\s+)?(?:read|review|open|load|check|see|follow)\s+.*(?:\.md\b|~\/|instructions\b)/i
@@ -27,7 +29,7 @@ function shortPhrase(text) {
 }
 
 export function promptTitle(prompt) {
-  const lines = prompt.slice(0, 12000).split(/\n+/).map(s => s.trim()).filter(s => s && !boilerplate.test(s))
+  const lines = directiveText(prompt.slice(0, 12000)).split(/\n+/).map(s => s.trim()).filter(s => s && !boilerplate.test(s))
   const goalAt = lines.findIndex(line => intent.test(line))
   const goal = goalAt >= 0 ? lines[goalAt].replace(intent, '') || lines[goalAt + 1] : null
   const request = lines.find(line => !preamble.test(line) && !generic.test(line) && !/^([\[{]|https?:|~?\/)/i.test(line))

@@ -198,6 +198,7 @@ button:disabled { opacity: .45; cursor: default; }
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { border: 1px solid var(--border); padding: 5px 8px; text-align: start; }
 .md-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; }
+bdi.md-path { display: inline-block; max-width: 100%; overflow-wrap: anywhere; vertical-align: bottom; }
 
 .job-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
 .job-card p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--muted); unicode-bidi: plaintext; }

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Maximize2, X } from 'lucide-react'
 import type { Chat } from '../types'
 import { storedChatContext } from '../lib/chatContextHeader.mjs'
+import { directiveText } from '../lib/messageDirectives.mjs'
 import './ChatContextHeader.css'
 
 export function ChatContextHeader({ chat }: { chat: Chat }) {
@@ -46,7 +47,7 @@ export function ChatContextHeader({ chat }: { chat: Chat }) {
             aria-controls={dialogId}
             onClick={() => setLatestMessageOpen(true)}
           >
-            <span className="chat-context-header__message-preview" dir="auto">{context.latestUserMessage}</span>
+            <span className="chat-context-header__message-preview" dir="auto">{directiveText(context.latestUserMessage)}</span>
             <span className="chat-context-header__message-action" aria-hidden="true">
               <Maximize2 size={12} />
               Read full

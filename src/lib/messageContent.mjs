@@ -1,3 +1,5 @@
+import { messageDirectives } from './messageDirectives.mjs'
+
 const LINE_ENDING = /(?:\r\n|\n|\r)$/
 const INDENTED_CODE = /^ {4,}/
 const DELIMITER_CELL = /^:?-+:?$/
@@ -730,6 +732,22 @@ function appendInlineText(segments, text) {
  */
 export function parseInlineSegments(value) {
   const content = typeof value === 'string' ? value : String(value ?? '')
+  const directives = messageDirectives(content)
+  if (!directives.length) return linkSegments(content)
+
+  const segments = []
+  let offset = 0
+  for (const { start, end, node } of directives) {
+    segments.push(...linkSegments(content.slice(offset, start)))
+    segments.push(node.type === 'citation'
+      ? { type: 'link', kind: 'file', label: node.label, path: node.path, href: fileHrefFromPath(node.path) }
+      : { type: 'status', text: node.text })
+    offset = end
+  }
+  return segments.concat(linkSegments(content.slice(offset)))
+}
+
+function linkSegments(content) {
   if (!content) return []
 
   const segments = []

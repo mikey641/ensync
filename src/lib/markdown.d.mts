@@ -1,4 +1,7 @@
+import type { FileCitation } from './messageDirectives.mjs'
+
 export type InlineNode =
+  | FileCitation
   | { type: 'text'; text: string }
   | { type: 'strong'; content: InlineNode[] }
   | { type: 'em'; content: InlineNode[] }

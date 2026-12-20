@@ -3,6 +3,12 @@
   max-width: 100%;
 }
 
+.message-content .message-file-chip,
+.message-content .message-file-chip code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .message-content--preview {
   max-height: 13.2em;
   overflow: hidden;

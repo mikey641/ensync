@@ -13,6 +13,9 @@
   "dependencies": {
     "@capacitor/core": "8.4.2",
     "jsqr": "1.4.0",
+    "mdast-util-directive": "3.2.1",
+    "mdast-util-from-markdown": "2.1.0",
+    "micromark-extension-directive": "4.0.0",
     "scrypt-js": "3.0.1"
   },
   "devDependencies": {

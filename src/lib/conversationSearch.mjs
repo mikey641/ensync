@@ -1,3 +1,5 @@
+import { directiveText } from './messageDirectives.mjs'
+
 // Input is the selected project's chats. Never traverse other workspaces,
 // hidden continuation metadata, arbitrary file contents or CLI event logs.
 const folded = new WeakMap()
@@ -8,7 +10,7 @@ function searchable(message) {
   if (cached) return cached
   const text = [message.content, ...(message.attachments ?? []).map(file => file.name),
     ...(message.notes ?? []).filter(note => !note.redacted).map(note => note.text)]
-    .filter(Boolean).join('\n').normalize('NFC')
+    .filter(Boolean).map(directiveText).join('\n').normalize('NFC')
   const record = { text, lower: normalize(text) }
   folded.set(message, record)
   return record

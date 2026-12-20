@@ -1,3 +1,5 @@
+import { messageDirectives } from './messageDirectives.mjs'
+
 const ESCAPABLE = new Set('\\`*_{}[]()#+-.!|~<>')
 const MAX_BLOCK_DEPTH = 16
 const MAX_INLINE_DEPTH = 8
@@ -148,11 +150,23 @@ export function barePathCandidate(text, index) {
   return text.slice(index, end).trimEnd()
 }
 
-function parseInlineInternal(text, depth) {
+function parseInlineInternal(text, depth, directives = messageDirectives(text)) {
   const nodes = []
   let index = 0
+  let directiveIndex = 0
   while (index < text.length) {
     const char = text[index]
+
+    if (char === ':' && directives.length) {
+      while (directives[directiveIndex]?.start < index) directiveIndex++
+      const range = directives[directiveIndex]
+      if (range?.start === index) {
+        if (range.node.type === 'text') pushText(nodes, range.node.text)
+        else nodes.push(range.node)
+        index = range.end
+        continue
+      }
+    }
 
     if (char === '\\' && ESCAPABLE.has(text[index + 1])) {
       pushText(nodes, text[index + 1])
@@ -182,7 +196,7 @@ function parseInlineInternal(text, depth) {
       if (char === '[') {
         const match = LINK_RE.exec(text.slice(index))
         if (match) {
-          nodes.push({ type: 'link', href: match[2] ?? match[3], content: parseInlineInternal(match[1], depth + 1) })
+          nodes.push({ type: 'link', href: match[2] ?? match[3], content: parseInlineInternal(match[1], depth + 1, []) })
           index += match[0].length
           continue
         }

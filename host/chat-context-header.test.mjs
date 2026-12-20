@@ -60,7 +60,8 @@ test('latest-user popup is linked, keyboard closable, focus-restoring, and prese
   assert.match(source, /onCancel=\{\(event\) => \{[\s\S]*event\.preventDefault\(\)[\s\S]*closeLatestUserMessage\(\)/)
   assert.match(source, /window\.requestAnimationFrame\(\(\) => triggerRef\.current\?\.focus\(\)\)/)
   assert.match(source, /closeButtonRef\.current\?\.focus\(\)/)
-  assert.ok(source.match(/\{context\.latestUserMessage\}/g)?.length >= 2)
+  assert.match(source, /className="chat-context-header__message-preview"[^>]*>\{directiveText\(context\.latestUserMessage\)\}/)
+  assert.match(source, /className="chat-context-message-dialog__body"[^>]*>\s*\{context\.latestUserMessage\}\s*<\/div>/)
 })
 
 test('full latest-user text wraps and scrolls within viewport bounds', async () => {

@@ -4,6 +4,7 @@ import { linkFragment, parseLinkPayload } from './link.js'
 import { cameraAvailable, decodeQrImage, linkFromText, scanQr } from './qr-scanner.js'
 import { isQuickTunnel, PhoneSync, TERMINAL_STATES } from './phone-sync.js'
 import { renderMarkdown, renderPlain } from './render-markdown.js'
+import { directiveText } from '../../src/lib/messageDirectives.mjs'
 import {
   canSteer,
   chatIsRunning,
@@ -535,7 +536,7 @@ function projectsView() {
 function lastMessagePreview(chat) {
   const last = [...(chat.messages ?? [])].reverse().find((message) => message.content?.trim())
   if (!last) return 'No messages yet'
-  const text = last.content
+  const text = directiveText(last.content)
     .replace(/```[\s\S]*?```/g, '[code]')
     .replace(/^\s*(?:[-+*]|\d+[.)]|#{1,6}|>)\s+/gm, '')
     .replace(/[*_`]/g, '')
@@ -607,7 +608,7 @@ function workingLine(startedAt, provider) {
 
 function messageView(message, pending, { queued = false } = {}) {
   const isUser = message.role === 'user'
-  const body = isUser ? h('div', { class: 'bubble-text', dir: 'auto' }, renderPlain(message.content)) : renderMarkdown(message.content)
+  const body = isUser ? h('div', { class: 'bubble-text', dir: 'auto' }, renderPlain(directiveText(message.content))) : renderMarkdown(message.content)
   const status = pending
     ? 'Sending…'
     : queued
