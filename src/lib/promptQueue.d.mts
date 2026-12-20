@@ -106,6 +106,7 @@ export function promptQueueStatusPresentation(
   count: number,
   delivery?: {
     liveDeliverySupported: boolean
+    pushRejected?: boolean
     activeProviderName: string | null
     stopAndSendAvailable?: boolean
   },

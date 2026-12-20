@@ -381,6 +381,13 @@ export function promptQueueStatusPresentation(gate, count, delivery) {
     }
   }
   if (gate?.state === 'waiting') {
+    if (delivery?.pushRejected) {
+      return {
+        headline,
+        detail: 'The previous turn did not receive this message. It stays queued until Ensync verifies the result.',
+        actionLabel: null,
+      }
+    }
     // Live mid-turn delivery is Codex and Claude only, so on every other provider the push
     // action is absent by design. Name that limit rather than leaving the user
     // to guess why a queued message cannot be promoted.

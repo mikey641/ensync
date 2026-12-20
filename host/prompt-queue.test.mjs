@@ -131,6 +131,18 @@ test('queue status explains the safety pause and the exact action in plain langu
   })
 })
 
+test('a rejected push stays in the queue and its notice yields to the verified outcome', () => {
+  const queued = entry('turn-2', 'turn-1')
+  const status = (deliveryStatus, reply = []) => promptQueueStatusPresentation(queuedPromptGate({
+    messages: [{ role: 'user', turnId: 'turn-1', deliveryStatus }, ...reply],
+  }, queued), 1, { pushRejected: true })
+  assert.match(status('pending').detail, /did not receive this message/)
+  assert.equal(status('pending').actionLabel, null)
+  assert.equal(status('interrupted').headline, '1 message paused')
+  assert.doesNotMatch(status('interrupted').detail, /did not receive/)
+  assert.equal(status('completed', [{ role: 'agent', turnId: 'turn-1' }]).detail, 'Starting the next message.')
+})
+
 test('a turn stopped before its provider started pauses without a partial-changes warning', () => {
   const queued = entry('turn-2', 'turn-1')
   const messages = [{ role: 'user', turnId: 'turn-1', deliveryStatus: 'cancelled' }]

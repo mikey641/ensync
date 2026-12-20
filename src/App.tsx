@@ -70,6 +70,7 @@ import { ChatContextHeader } from './components/ChatContextHeader'
 import { MessageContent } from './components/MessageContent'
 import { isLongMessageContent } from './lib/messageContent.mjs'
 import { hostCodeNotice } from './lib/hostCodeNotice.mjs'
+import { canReattachChatJob } from './lib/chatJobReconnect.mjs'
 import { createHostReachability, runtimeCliCounts } from './lib/hostReachability.mjs'
 import {
   deliveryPromptContext,
@@ -490,6 +491,8 @@ type PersistedInFlightRun = {
   projectPath?: string
   /** True only while Ensync Host has observed an active Codex provider turn. */
   liveSteerReady?: boolean
+  /** The Host remembers this rejected instruction ID for the life of this job. */
+  rejectedPushId?: string
   continuityStateRequired?: boolean
   gitReason?: string
 }
@@ -756,7 +759,9 @@ function runNeedsReconciliation(error: unknown) {
 }
 
 function runWasInterrupted(error: unknown) {
-  return error instanceof EnsyncHostError && error.code === 'execution_stream_disconnected'
+  return error instanceof EnsyncHostError && (
+    error.code === 'execution_stream_disconnected' || error.code === 'host_job_orphaned' || error.code === 'chat_job_not_found'
+  )
 }
 
 const EMPTY_PROJECT: EnsyncProject = {
@@ -3245,7 +3250,7 @@ function App() {
     setChats(nextChats)
     updateChatError(chatId, INTERRUPTION_MESSAGE)
     const lastEvent = chatExecutionEventsRef.current[chatId]?.at(-1)
-    if (!(lastEvent?.type === 'finished' && lastEvent.code === 'run_interrupted')) {
+    if (!(lastEvent?.type === 'finished' && lastEvent.outcome === 'interrupted')) {
       appendChatExecutionEvent(chatId, {
         type: 'finished',
         outcome: 'interrupted',
@@ -3895,6 +3900,7 @@ function App() {
             providerProcessStarted: runTarget.kind === 'ssh' || current?.providerProcessStarted === true,
             jobId,
             lastEventSequence: 0,
+            rejectedPushId: undefined,
             projectId: runProject.id,
             projectPath: runProject.path,
             liveSteerReady: false,
@@ -4178,6 +4184,7 @@ function App() {
       item.id === entry?.messageId && item.role === 'user' && item.deliveryStatus === 'queued')
     const exactActiveCodexTurn = entry
       && activeRun
+      && activeRun.rejectedPushId !== entry.id
       && entry.predecessorTurnId === activeRun.turnId
       && entry.preferences.executionTargetKey === activeRun.executionTarget
       && entry.preferences.projectId === activeRun.projectId
@@ -4242,10 +4249,11 @@ function App() {
     } catch (steerError) {
       const safelyNotDelivered = liveSteerWasSafelyRejected(steerError)
       if (safelyNotDelivered) {
-        const rejectionMessage = steerError instanceof Error
-          ? steerError.message
-          : 'The active turn did not accept this message.'
-        updateChatError(chatId, `${rejectionMessage} It remains queued.`)
+        // The retained result may have already advanced or paused this queue.
+        // A late rejection must not overwrite the newer turn's status.
+        if (inFlightRunsRef.current[chatId]?.jobId !== activeRun.jobId
+          || promptQueuesRef.current[chatId]?.[0]?.id !== entry.id) return
+        updateInFlightRun(chatId, (current) => current ? { ...current, rejectedPushId: entry.id } : current)
       } else {
         // An unconfirmed live delivery must never execute later as a separate
         // queued turn, because that could duplicate project mutations.
@@ -4612,14 +4620,13 @@ function App() {
             terminal = true
             break
           }
-          if (error instanceof EnsyncHostError && error.code === 'chat_job_not_found') {
+          if (runWasInterrupted(error)) {
             markDetachedRunInterrupted(chatId, inFlightRunsRef.current[chatId] ?? initialRun)
             terminal = true
             break
           }
           const reconnectableTransportFailure = !(error instanceof EnsyncHostError)
-            || error.code === 'chat_job_stream_disconnected'
-            || (error.code === null && error.status >= 500)
+            || canReattachChatJob(error)
           if (reconnectableTransportFailure) {
             await waitToReconnect()
             continue
@@ -5004,8 +5011,10 @@ function App() {
                       ? 'The active run belongs to another Ensync Host, so this window cannot control it. The message remains queued.'
                       : occupiedControls.reason
               const localActiveRun = inFlightRuns[chat.id]
+              const pushRejected = Boolean(occupiedHead && localActiveRun?.rejectedPushId === occupiedHead.id)
               const localCanPush = Boolean(
                 sendingChatIds.has(chat.id)
+                && !pushRejected
                 && localActiveRun?.liveSteerReady === true
                 && providerAcceptsLiveSteer(localActiveRun?.provider)
                 && localActiveRun.executionTarget === 'local'
@@ -5055,6 +5064,7 @@ function App() {
                 canStopAndSendNow={localCanStopAndSend || (occupiedControls.canStopAndSend && nativeHandoffAvailable)}
                 canViewOccupiedRun={occupiedControls.canView && nativeFocusAvailable}
                 occupiedRunReason={occupiedReason}
+                pushRejected={pushRejected}
                 liveDeliverySupported={(() => {
                   // With no active run there is no provider limit to report; keep the plain copy.
                   if (localActiveRun) {
@@ -5233,6 +5243,7 @@ function ConversationPane({
   canViewOccupiedRun,
   occupiedRunReason,
   liveDeliverySupported,
+  pushRejected,
   activeRunProviderName,
   pushingQueued,
   runStartedAt,
@@ -5300,6 +5311,7 @@ function ConversationPane({
   canViewOccupiedRun: boolean
   occupiedRunReason: string | null
   liveDeliverySupported: boolean
+  pushRejected: boolean
   activeRunProviderName: string | null
   pushingQueued: boolean
   runStartedAt: string | null
@@ -5396,6 +5408,7 @@ function ConversationPane({
   const queueGate = queuedPromptGate(chat, queuedPrompts[0])
   const queueStatus = promptQueueStatusPresentation(queueGate, queuedPrompts.length, {
     liveDeliverySupported,
+    pushRejected,
     activeProviderName: activeRunProviderName,
     stopAndSendAvailable: canStopAndSendNow,
   })

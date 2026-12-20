@@ -431,6 +431,139 @@ test('a verified quota failure ends the turn instead of reattaching the finished
   }
 })
 
+test('a rejected push refreshes the exact stalled reader and recovers an interrupted turn without sending or stopping it', { timeout: 4000 }, async (t) => {
+  const { EnsyncHostClient } = await loadEnsyncHostModule()
+  const calls = []
+  const events = []
+  let oldReader
+  let late
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname + new URL(url).search
+    calls.push([options.method ?? 'GET', path])
+    if (path.endsWith('/stream?after=105')) {
+      oldReader = options.signal
+      // Simulate a desktop reader that never gets EOF from the original Host.
+      return new Response(new ReadableStream({ start(controller) { late = controller } }))
+    }
+    if (path.endsWith('/steer')) return Response.json({
+      code: 'live_steer_unavailable', safeToRetry: true, error: 'Already finished.',
+    }, { status: 409 })
+    if (path.endsWith('/stream?after=103')) return Response.json({
+      type: 'error', code: 'host_job_orphaned', status: 409, safeToRetry: false,
+      error: 'The Host ended.', sequence: 104, at: '2026-12-20T11:51:47.000Z',
+    })
+    // The old renderer saw one event beyond the last journal checkpoint.
+    return Response.json({ job: { id: JOB_A, state: 'failed', lastSequence: 104 } })
+  })
+  const client = new EnsyncHostClient('http://host.test/api')
+  const stop = new AbortController()
+  const run = client.attachChatJob(JOB_A, event => events.push(event), stop.signal, 105)
+  const failed = assert.rejects(run, { code: 'host_job_orphaned', terminal: true, safeToRetry: false })
+  await assert.rejects(client.steerChatJob(JOB_A, 'queued', 'queue-entry'), { code: 'live_steer_unavailable' })
+  await failed
+  assert.equal(oldReader.aborted, true)
+  assert.equal(stop.signal.aborted, false)
+  late.enqueue(new TextEncoder().encode('{"type":"completed","result":{"response":"stale"}}\n'))
+  late.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(events.map(event => [event.type, event.outcome]), [['finished', 'interrupted']])
+  assert.deepEqual(calls, [
+    ['GET', `/api/chat/jobs/${JOB_A}/stream?after=105`],
+    ['POST', `/api/chat/jobs/${JOB_A}/steer`],
+    ['GET', `/api/chat/jobs/${JOB_A}`],
+    ['GET', `/api/chat/jobs/${JOB_A}/stream?after=103`],
+  ])
+})
+
+test('a quiet owner waits through transient and mismatched probes and reads the saved completion once', { timeout: 4000 }, async (t) => {
+  const { EnsyncHostClient } = await loadEnsyncHostModule()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = []
+  const probes = [
+    new Response('busy', { status: 503 }),
+    Response.json({ job: { id: JOB_B, state: 'failed', lastSequence: 1 } }),
+    Response.json({ job: { id: JOB_A, state: 'running', lastSequence: 5 } }),
+    Response.json({ job: { id: JOB_A, state: 'completed', lastSequence: 6 } }),
+  ]
+  let idleStream
+  let streams = 0
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.method ?? 'GET', 'GET')
+    if (!url.includes('/stream')) return probes.shift()
+    streams++
+    if (streams === 1) {
+      idleStream = options.signal
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"type":"note","sequence":5}\n'))
+      } }))
+    }
+    assert.ok(url.endsWith('/stream?after=5'))
+    return Response.json({ type: 'completed', sequence: 6, result: { response: 'done' } })
+  })
+  const client = new EnsyncHostClient('http://host.test/api')
+  const run = client.attachChatJob(JOB_A, event => events.push(event))
+  await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 4; i++) {
+    assert.equal(streams, 1)
+    assert.equal(idleStream.aborted, false)
+    t.mock.timers.tick(20_000)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.deepEqual(await run, { response: 'done' })
+  assert.equal(streams, 2)
+  assert.deepEqual(events.map(event => event.type), ['note', 'finished'])
+})
+
+test('an empty stream past a restored journal cursor still returns its terminal event', async (t) => {
+  const { EnsyncHostClient } = await loadEnsyncHostModule()
+  const reads = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.method ?? 'GET', 'GET')
+    reads.push(url)
+    if (url.endsWith('/stream?after=8')) return new Response('')
+    if (url.endsWith('/stream?after=7')) return Response.json({
+      type: 'error', code: 'host_job_orphaned', error: 'Interrupted', safeToRetry: false, status: 409, sequence: 8,
+    })
+    return Response.json({ job: { id: JOB_A, state: 'failed', lastSequence: 8 } })
+  })
+  const client = new EnsyncHostClient('http://host.test/api')
+  await assert.rejects(client.attachChatJob(JOB_A, () => {}, undefined, 8), {
+    code: 'host_job_orphaned', terminal: true,
+  })
+  assert.equal(reads.length, 3)
+})
+
+test('Stop during a silent job check cancels the exact job once and ignores a late snapshot', async (t) => {
+  const { EnsyncHostClient } = await loadEnsyncHostModule()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = []
+  const events = []
+  let answer
+  const stop = new AbortController()
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([init.method ?? 'GET', new URL(url).pathname])
+    if (url.includes('/stream')) return new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    })
+    if (url.endsWith('/cancel')) return Response.json({ job: { id: JOB_A, state: 'cancelled' } })
+    return new Promise(resolve => { answer = resolve })
+  })
+  const client = new EnsyncHostClient('http://host.test/api')
+  const run = client.attachChatJob(JOB_A, event => events.push(event), stop.signal)
+  t.mock.timers.tick(20_000)
+  stop.abort()
+  await assert.rejects(run, { code: 'run_cancelled' })
+  answer(Response.json({ job: { id: JOB_A, state: 'completed', lastSequence: 10 } }))
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(events.map(event => event.outcome), ['cancelled'])
+  assert.deepEqual(calls, [
+    ['GET', `/api/chat/jobs/${JOB_A}/stream`],
+    ['GET', `/api/chat/jobs/${JOB_A}`],
+    ['POST', `/api/chat/jobs/${JOB_A}/cancel`],
+  ])
+})
+
 test('job starts are idempotent only for the same request', async () => {
   const service = new ChatJobService({
     runLocal: async () => new Promise(() => {}),

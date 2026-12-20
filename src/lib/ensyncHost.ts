@@ -664,6 +664,7 @@ export class EnsyncHostError extends Error {
 
 export class EnsyncHostClient {
   readonly baseUrl: string
+  readonly #ownerChecks = new Map<string, () => void>()
 
   constructor(baseUrl = '/api') {
     this.baseUrl = baseUrl.replace(/\/$/, '')
@@ -879,8 +880,8 @@ export class EnsyncHostClient {
     })
   }
 
-  chatJob(jobId: string) {
-    return this.request<{ job: ChatJobSnapshot }>(`/chat/jobs/${encodeURIComponent(jobId)}`)
+  chatJob(jobId: string, signal?: AbortSignal) {
+    return this.request<{ job: ChatJobSnapshot }>(`/chat/jobs/${encodeURIComponent(jobId)}`, { signal })
   }
 
   cancelChatJob(jobId: string) {
@@ -893,6 +894,13 @@ export class EnsyncHostClient {
     return this.request<ChatSteerResponse>(`/chat/jobs/${encodeURIComponent(jobId)}/steer`, {
       method: 'POST',
       body: JSON.stringify({ prompt, attachments, idempotencyKey }),
+    }).catch((error) => {
+      // A refusal can also mean a still-running turn is between tool calls.
+      // Ask for the exact job's state before drawing any conclusions.
+      if (error instanceof EnsyncHostError && error.code === 'live_steer_unavailable' && error.safeToRetry) {
+        this.#ownerChecks.get(jobId)?.()
+      }
+      throw error
     })
   }
 
@@ -936,7 +944,67 @@ export class EnsyncHostClient {
     signal?: AbortSignal,
     afterSequence = 0,
   ): Promise<ChatRunResponse> {
-    return this.#streamChatJob(jobId, onEvent, signal, afterSequence, { cancelOnAbort: true })
+    // The desktop protocol can leave a reader open on a previous Host after
+    // the shell has already reconnected. Inspect only silent owner streams.
+    // Abort the old HTTP reader independently of the user's Stop signal.
+    const reader = new AbortController()
+    const readSignal = signal ? AbortSignal.any([signal, reader.signal]) : reader.signal
+    let cursor = afterSequence
+    let finished = false
+    let checking = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let resume!: (sequence: number) => void
+    const ended = new Promise<number>((resolve) => { resume = resolve })
+    const schedule = () => {
+      clearTimeout(timer)
+      if (!finished && !checking && !readSignal.aborted) timer = setTimeout(check, 20_000)
+    }
+    const check = async () => {
+      if (checking || finished || readSignal.aborted) return
+      checking = true
+      try {
+        const { job } = await this.chatJob(jobId, AbortSignal.any([readSignal, AbortSignal.timeout(45_000)]))
+        if (job.id !== jobId || finished || readSignal.aborted) return
+        if (['completed', 'failed', 'cancelled'].includes(job.state)
+          && Number.isSafeInteger(job.lastSequence) && job.lastSequence > 0) {
+          // A restarted Host may have lost the last batched checkpoint. Its
+          // new terminal event can have a sequence at or below our cursor.
+          resume(Math.min(cursor, job.lastSequence - 1))
+        }
+      } catch (error) {
+        // Only a verified missing job warrants reopening the stream for its
+        // authoritative 404. A failed probe leaves the live reader alone.
+        if (error instanceof EnsyncHostError && error.code === 'chat_job_not_found') resume(cursor)
+      } finally {
+        checking = false
+        schedule()
+      }
+    }
+    this.#ownerChecks.set(jobId, check)
+    schedule()
+    try {
+      const stream = this.#streamChatJob(jobId, (event) => {
+        if (reader.signal.aborted) return
+        if (event.type === 'finished') finished = true
+        else if (typeof event.sequence === 'number') cursor = Math.max(cursor, event.sequence)
+        schedule()
+        onEvent(event)
+      }, signal, afterSequence, { cancelOnAbort: true, detach: reader.signal }).catch(async (error) => {
+        // A saved cursor ahead of the restored journal gives us an empty
+        // stream immediately. A blind reattach with that cursor loops forever.
+        if (cursor > 0 && cursor === afterSequence && error instanceof EnsyncHostError
+          && !error.terminal && error.code === 'chat_job_stream_disconnected') await check()
+        throw error
+      })
+      const outcome = await Promise.race([stream, ended])
+      if (typeof outcome !== 'number') return outcome
+      reader.abort()
+      return this.#streamChatJob(jobId, onEvent, signal, outcome, { cancelOnAbort: true })
+    } finally {
+      reader.abort()
+      clearTimeout(timer)
+      if (this.#ownerChecks.get(jobId) === check) this.#ownerChecks.delete(jobId)
+    }
   }
 
   /**
@@ -958,7 +1026,7 @@ export class EnsyncHostClient {
     onEvent: (event: ChatExecutionEvent) => void,
     signal: AbortSignal | undefined,
     afterSequence: number,
-    { cancelOnAbort }: { cancelOnAbort: boolean },
+    { cancelOnAbort, detach }: { cancelOnAbort: boolean; detach?: AbortSignal },
   ): Promise<ChatRunResponse> {
     let cancellationReported = false
     let result: ChatRunResponse | null = null
@@ -996,7 +1064,7 @@ export class EnsyncHostClient {
       }
       throw abortedError()
     }
-    if (cancelOnAbort) signal?.addEventListener('abort', requestCancellation, { once: true })
+    if (cancelOnAbort) signal?.addEventListener('abort', requestCancellation, { once: true, signal: detach })
 
     try {
       const response = await fetch(
@@ -1004,7 +1072,7 @@ export class EnsyncHostClient {
         {
           method: 'GET',
           headers: { Accept: 'application/x-ndjson' },
-          signal,
+          signal: detach && signal ? AbortSignal.any([signal, detach]) : detach ?? signal,
         },
       )
       if (!response.ok) {
@@ -1038,7 +1106,7 @@ export class EnsyncHostClient {
         } else if (event.type === 'error') {
           onEvent({
             type: 'finished',
-            outcome: 'failed',
+            outcome: event.code === 'host_job_orphaned' ? 'interrupted' : 'failed',
             message: event.error,
             code: event.code,
             safeToRetry: event.safeToRetry,
