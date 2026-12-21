@@ -2353,3 +2353,36 @@ test('a diverted Claude question message is never replayed onto later work', asy
   )
   assert.deepEqual(events.filter((event) => event.type === 'note').map((event) => event.text), ['Applying the fix now.'])
 })
+
+// A foreground subagent blocks the main turn and rarely writes prose, so its
+// streamed step reports are the only sign of life the person can see.
+test('Claude subagent progress becomes throttled, labelled notes', async (context) => {
+  const projectPath = await projectFixture(context)
+  const sessionId = '123e4567-e89b-12d3-a456-426614174000'
+  const events = []
+  const progress = (description, toolUses, extra = {}) => JSON.stringify({
+    type: 'system', subtype: 'task_progress', task_id: 'a1', tool_use_id: 'agent-1',
+    description, subagent_type: 'general-purpose', usage: { tool_uses: toolUses }, ...extra,
+  })
+  const stdout = [
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId, model: 'claude-opus-4-6' }),
+    JSON.stringify({ type: 'assistant', message: { id: 'msg_a', content: [{ type: 'tool_use', id: 'agent-1', name: 'Agent', input: { description: 'Model apt 22' } }] } }),
+    progress('Running Render living previews', 12),
+    progress('Reading out/prev_living.png', 13),
+    JSON.stringify({ type: 'system', subtype: 'task_progress', tool_use_id: 'shell-9', description: 'Running sleep 100', owned_by_subagent: true }),
+    JSON.stringify({ type: 'result', is_error: false, result: 'Done', session_id: sessionId }),
+  ].join('\n')
+
+  const service = new ChatRunService({
+    statusService: statusService(readyProvider('claude')),
+    processRunner: async (_executable, _args, options) => {
+      options.onStdout(stdout)
+      return { exitCode: 0, error: null, timedOut: false, stderr: '', stdout }
+    },
+  })
+
+  await service.run({ provider: 'claude', projectPath, prompt: 'Build it' }, { onEvent: (event) => events.push(event) })
+  assert.deepEqual(events.filter((event) => event.type === 'note').map((event) => event.text), [
+    'Model apt 22 (12 steps): Running Render living previews',
+  ])
+})

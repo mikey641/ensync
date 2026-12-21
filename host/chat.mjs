@@ -496,8 +496,52 @@ function assistantTextBlocks(content) {
  */
 const CLAUDE_ASK_PERSON_TOOL = 'AskUserQuestion'
 
-function claudeNoteExtractor({ onQuestionMessage } = {}) {
+/**
+ * A foreground subagent (the Agent tool) blocks the main turn, sometimes for an
+ * hour, and subagents rarely write prose, so without this the person sees no
+ * sign of life. Claude Code streams a `task_progress` frame for each subagent
+ * step; one per subagent per interval becomes a note, labelled with the
+ * subagent's own description. Steps of background shells are not shown.
+ */
+const CLAUDE_SUBAGENT_NOTE_INTERVAL_MS = 45_000
+const CLAUDE_SUBAGENT_NOTE_LIMIT = 200
+
+function claudeSubagentProgressNotes({ clock = Date.now } = {}) {
+  const labels = new Map()
+  const lastNote = new Map()
+  const bounded = (map) => {
+    while (map.size > CLAUDE_SUBAGENT_NOTE_LIMIT) map.delete(map.keys().next().value)
+  }
+  return (event) => {
+    if (event.type === 'assistant' && Array.isArray(event.message?.content)) {
+      for (const block of event.message.content) {
+        if (block?.type !== 'tool_use' || !['Agent', 'Task'].includes(block.name) || typeof block.id !== 'string') continue
+        const description = typeof block.input?.description === 'string' ? block.input.description.trim() : ''
+        labels.set(block.id, description || 'Subagent')
+        bounded(labels)
+      }
+      return null
+    }
+    if (event.type !== 'system' || event.subtype !== 'task_progress') return null
+    const toolUseId = typeof event.tool_use_id === 'string' ? event.tool_use_id : null
+    const isSubagent = (toolUseId && labels.has(toolUseId)) || typeof event.subagent_type === 'string'
+    if (!toolUseId || !isSubagent || event.owned_by_subagent === true) return null
+    const step = typeof event.description === 'string' ? event.description.split('\n')[0].trim().slice(0, 160) : ''
+    if (!step) return null
+    const now = clock()
+    const last = lastNote.get(toolUseId)
+    if (last && (last.step === step || now - last.at < CLAUDE_SUBAGENT_NOTE_INTERVAL_MS)) return null
+    lastNote.set(toolUseId, { step, at: now })
+    bounded(lastNote)
+    const label = labels.get(toolUseId) ?? 'Subagent'
+    const steps = Number.isFinite(event.usage?.tool_uses) ? ` (${event.usage.tool_uses} steps)` : ''
+    return `${label}${steps}: ${step}`
+  }
+}
+
+function claudeNoteExtractor({ onQuestionMessage, clock } = {}) {
   const pending = new Map()
+  const subagentNote = claudeSubagentProgressNotes({ clock })
 
   const remember = (id, text) => {
     const held = pending.get(id) ?? { text: '', toolStarted: false }
@@ -509,6 +553,8 @@ function claudeNoteExtractor({ onQuestionMessage } = {}) {
   }
 
   return (event) => {
+    const progress = subagentNote(event)
+    if (progress) return progress
     if (event.type !== 'assistant') return null
     const content = event.message?.content ?? event.content
     if (!Array.isArray(content)) return null
