@@ -31,6 +31,7 @@ test('a paste the host cannot store is reported, not dropped silently', async ()
   const result = await resolvePastedAttachments([fakeFile('image.png', 'image/png')], null, {
     probeAttachmentPaths: async () => ({ results: [] }),
     storeChatAttachment: async () => { throw new Error('offline') },
+    wait: async () => {},
   }, now)
   assert.deepEqual(result.attachments, [])
   assert.deepEqual(result.unavailable, ['pasted-20261110-180405.png'])

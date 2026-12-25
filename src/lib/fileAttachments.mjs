@@ -43,6 +43,52 @@ export function fileDragContainsFiles(value) {
   }
 }
 
+const STORE_RETRY_DELAYS_MS = [250, 1_000, 3_000]
+
+// A definite refusal (too large, unusable name) will not change on a retry. A
+// dropped connection, a busy Host, or a lease being renewed usually will.
+function storeFailureIsTransient(error) {
+  const status = Number(error?.status)
+  if (!Number.isInteger(status) || status < 400) return true
+  return status >= 500 || status === 408 || status === 429
+    || (status === 403 && error?.payload?.code === 'daemon_owner_expired')
+}
+
+function attachmentFailureReason(error) {
+  return nonEmptyString(error?.message) ?? 'The file could not be stored.'
+}
+
+// Start every read before the first upload: a retry must not delay reading a
+// file the OS only exposes briefly.
+function startReading(files) {
+  return files.map((file) => Promise.resolve()
+    .then(() => file.arrayBuffer())
+    .then((bytes) => ({ bytes }), (error) => ({ error })))
+}
+
+async function readBytes(reading) {
+  const result = await reading
+  if (result.error) throw result.error
+  return result.bytes
+}
+
+// Safe to repeat even when the first outcome is unknown: every store writes a
+// new private copy, so the worst case is one unused file.
+async function storeAttachment(hostOps, name, bytes) {
+  const wait = hostOps.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const stored = await hostOps.storeChatAttachment(name, bytes)
+      const storedPath = nonEmptyString(stored?.attachment?.path)
+      if (!storedPath) throw new Error('The host did not return a stored attachment path.')
+      return storedPath
+    } catch (error) {
+      if (attempt >= STORE_RETRY_DELAYS_MS.length || !storeFailureIsTransient(error)) throw error
+      await wait(STORE_RETRY_DELAYS_MS[attempt])
+    }
+  }
+}
+
 // Drop time is the only moment the renderer can read files the OS hides from
 // other processes (macOS screenshot drag temp dirs, for example). Paths the
 // host cannot open are copied through the host right away and attached at the
@@ -84,23 +130,25 @@ export async function resolveDroppedAttachments(files, pathForFile, hostOps) {
     return byReference()
   }
 
+  let failure = null
   const attachments = []
+  const protectedItems = resolved.filter((item) => unreadable.has(item.path))
+  const reads = new Map(startReading(protectedItems.map((item) => item.file))
+    .map((reading, index) => [protectedItems[index], reading]))
   for (const item of resolved) {
     if (!unreadable.has(item.path)) {
       attachments.push({ name: item.name, path: item.path })
       continue
     }
     try {
-      const bytes = await item.file.arrayBuffer()
-      const stored = await hostOps.storeChatAttachment(item.name, bytes)
-      const storedPath = nonEmptyString(stored?.attachment?.path)
-      if (!storedPath) throw new Error('The host did not return a stored attachment path.')
-      attachments.push({ name: item.name, path: storedPath })
-    } catch {
+      const bytes = await readBytes(reads.get(item))
+      attachments.push({ name: item.name, path: await storeAttachment(hostOps, item.name, bytes) })
+    } catch (error) {
       unavailable.push(item.name)
+      failure ??= attachmentFailureReason(error)
     }
   }
-  return { attachments: normalizeFileAttachments(attachments), unavailable }
+  return { attachments: normalizeFileAttachments(attachments), unavailable, ...(failure ? { failure } : {}) }
 }
 
 export function messageTextWithAttachments(message, attachments) {
@@ -165,11 +213,13 @@ export async function resolvePastedAttachments(files, pathForFile, hostOps, now 
     if (path) withPath.push(file)
     else withoutPath.push(file)
   }
+  const reads = hostOps ? startReading(withoutPath) : []
   const dropped = withPath.length > 0
     ? await resolveDroppedAttachments(withPath, pathForFile, hostOps)
     : { attachments: [], unavailable: [] }
   const attachments = [...dropped.attachments]
   const unavailable = [...dropped.unavailable]
+  let failure = dropped.failure ?? null
   for (const [index, file] of withoutPath.entries()) {
     const name = pastedAttachmentName(file, now, index)
     if (!hostOps) {
@@ -177,13 +227,11 @@ export async function resolvePastedAttachments(files, pathForFile, hostOps, now 
       continue
     }
     try {
-      const stored = await hostOps.storeChatAttachment(name, await file.arrayBuffer())
-      const storedPath = nonEmptyString(stored?.attachment?.path)
-      if (!storedPath) throw new Error('The host did not return a stored attachment path.')
-      attachments.push({ name, path: storedPath })
-    } catch {
+      attachments.push({ name, path: await storeAttachment(hostOps, name, await readBytes(reads[index])) })
+    } catch (error) {
       unavailable.push(name)
+      failure ??= attachmentFailureReason(error)
     }
   }
-  return { attachments: normalizeFileAttachments(attachments), unavailable }
+  return { attachments: normalizeFileAttachments(attachments), unavailable, ...(failure ? { failure } : {}) }
 }

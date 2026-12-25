@@ -3427,7 +3427,7 @@ function App() {
       setAttachmentErrors((current) => ({
         ...current,
         [chatId]: window.ensyncDesktop?.getPathForFile
-          ? `Ensync could not attach ${dropped.unavailable.length === 1 ? dropped.unavailable[0] : `${dropped.unavailable.length} dropped files`}. Drop them again, or save them somewhere Ensync can read.`
+          ? `Ensync could not attach ${dropped.unavailable.length === 1 ? dropped.unavailable[0] : `${dropped.unavailable.length} dropped files`}. ${dropped.failure ? `${dropped.failure} ` : ''}Drop them again, or save them somewhere Ensync can read.`
           : 'File drag-in is available in the native Ensync app; browsers do not expose safe local file paths.',
       }))
     }
@@ -3462,7 +3462,7 @@ function App() {
     if (pasted.unavailable.length > 0) {
       setAttachmentErrors((current) => ({
         ...current,
-        [chatId]: `Ensync could not attach ${pasted.unavailable.length === 1 ? pasted.unavailable[0] : `${pasted.unavailable.length} pasted files`}. Check that Ensync Host is running, then paste again.`,
+        [chatId]: `Ensync could not attach ${pasted.unavailable.length === 1 ? pasted.unavailable[0] : `${pasted.unavailable.length} pasted files`}. ${pasted.failure ?? 'The file could not be stored.'} Paste it again.`,
       }))
     }
   }

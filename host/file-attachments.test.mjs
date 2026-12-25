@@ -8,6 +8,7 @@ import {
   messageTextWithAttachments,
   normalizeFileAttachments,
   resolveDroppedAttachments,
+  resolvePastedAttachments,
   visibleMessageText,
 } from '../src/lib/fileAttachments.mjs'
 
@@ -33,6 +34,7 @@ function recordingHostOps({ unreadable = [], storedPath = '/stored/copy.png', fa
       if (failStore) throw new Error('store failed')
       return { attachment: { path: storedPath, name } }
     },
+    wait: async () => {},
   }
 }
 
@@ -131,6 +133,7 @@ test('a failed protected-file copy is reported as unavailable, not silently atta
   assert.deepEqual(result, {
     attachments: [{ name: 'readable.txt', path: '/tmp/readable.txt' }],
     unavailable: ['Screenshot.png'],
+    failure: 'store failed',
   })
 })
 
@@ -170,4 +173,63 @@ test('the composer drop handler snapshots the dropped files before it yields', a
   const snapshot = handler.indexOf('Array.from(files)')
   assert.notEqual(snapshot, -1, 'the dropped FileList must be copied into an array')
   assert.ok(snapshot < handler.indexOf('await'), 'the FileList must be snapshotted before the first await')
+})
+
+const pastedImage = () => ({ name: 'image.png', type: 'image/png', arrayBuffer: async () => new ArrayBuffer(4) })
+const hostError = (status, code, message = code) => Object.assign(new Error(message), { status, payload: { code } })
+
+test('a paste survives brief Host failures instead of being lost on the first one', async () => {
+  for (const error of [
+    new TypeError('Failed to fetch'),
+    hostError(502, 'host_unavailable'),
+    hostError(503, 'host_connection_recovery_failed'),
+    hostError(403, 'daemon_owner_expired'),
+  ]) {
+    const waits = []
+    let calls = 0
+    const result = await resolvePastedAttachments([pastedImage()], null, {
+      storeChatAttachment: async (name) => {
+        calls += 1
+        if (calls < 3) throw error
+        return { attachment: { name, path: `/store/${name}` } }
+      },
+      wait: async (ms) => { waits.push(ms) },
+    })
+    assert.equal(result.attachments.length, 1)
+    assert.deepEqual(result.unavailable, [])
+    assert.equal(result.failure, undefined)
+    assert.deepEqual(waits, [250, 1_000])
+  }
+})
+
+test('a paste that keeps failing stops retrying and reports the real reason', async () => {
+  let calls = 0
+  const run = (error) => {
+    calls = 0
+    return resolvePastedAttachments([pastedImage()], null, {
+      storeChatAttachment: async () => { calls += 1; throw error },
+      wait: async () => {},
+    })
+  }
+  const offline = await run(hostError(502, 'host_unavailable', 'Ensync Host is unavailable.'))
+  assert.equal(calls, 4)
+  assert.equal(offline.failure, 'Ensync Host is unavailable.')
+  assert.equal(offline.unavailable.length, 1)
+
+  const tooLarge = await run(hostError(413, 'invalid_attachment', 'Attached files must stay under 100 MB.'))
+  assert.equal(calls, 1, 'a definite refusal is not retried')
+  assert.equal(tooLarge.failure, 'Attached files must stay under 100 MB.')
+})
+
+test('every pasted file is read before a retry can delay it', async () => {
+  let reads = 0
+  let readsAtFirstUpload = null
+  const file = () => ({ ...pastedImage(), arrayBuffer: async () => { reads += 1; return new ArrayBuffer(4) } })
+  await resolvePastedAttachments([file(), file()], null, {
+    storeChatAttachment: async (name) => {
+      readsAtFirstUpload ??= reads
+      return { attachment: { name, path: `/store/${name}` } }
+    },
+  })
+  assert.equal(readsAtFirstUpload, 2)
 })
