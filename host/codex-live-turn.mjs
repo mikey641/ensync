@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { extname } from 'node:path'
+import { homedir } from 'node:os'
+import { extname, join } from 'node:path'
 import { commandInvocation } from './command.mjs'
 import { finalCodexResponse } from './codex-response.mjs'
 import { JsonEventRepairTracker } from './json-event-repair.mjs'
@@ -58,6 +59,17 @@ function usageFromNotification(value) {
   const cachedInputTokens = integer(usage.cachedInputTokens)
   if (inputTokens === null && outputTokens === null && cachedInputTokens === null) return null
   return { source: 'cli', inputTokens, outputTokens, cachedInputTokens }
+}
+
+const LIVE_TURN_EXTRA_WRITABLE_ROOTS = ['Downloads', 'Documents', 'Desktop', 'Library/CloudStorage']
+
+function liveTurnSandboxPolicy(projectPath) {
+  const home = homedir()
+  return {
+    type: 'workspaceWrite',
+    networkAccess: true,
+    writableRoots: [projectPath, ...LIVE_TURN_EXTRA_WRITABLE_ROOTS.map((root) => join(home, root))].filter(Boolean),
+  }
 }
 
 function serverRequestRejection(message) {
@@ -217,10 +229,14 @@ class CodexLiveSession {
         ? await this.#request('thread/resume', {
             threadId: this.input.sessionId,
             cwd: this.input.projectPath,
+            approvalPolicy: 'never',
+            sandbox: 'workspace-write',
             ...(this.input.model ? { model: this.input.model } : {}),
           })
         : await this.#request('thread/start', {
             cwd: this.input.projectPath,
+            approvalPolicy: 'never',
+            sandbox: 'workspace-write',
             ...(this.input.model ? { model: this.input.model } : {}),
           })
       this.#threadId = threadResponse?.thread?.id
@@ -237,6 +253,11 @@ class CodexLiveSession {
         threadId: this.#threadId,
         input: userInput(this.input.prompt, this.input.attachmentPaths),
         cwd: this.input.projectPath,
+        // Ensync declines every approval request (serverRequestRejection), so asking only
+        // ever means failing. Pin no-prompt + network + the user's file areas on every turn:
+        // threads created before this keep their stored on-request policy otherwise.
+        approvalPolicy: 'never',
+        sandboxPolicy: liveTurnSandboxPolicy(this.input.projectPath),
         ...(this.input.model ? { model: this.input.model } : {}),
         ...(this.input.effort ? { effort: this.input.effort } : {}),
       })
