@@ -14,7 +14,7 @@ test('desktop CI can manually package, launch-smoke, and retain unsigned Windows
   ])
 
   assert.match(workflow, /^\s{2}workflow_dispatch:\s*$/m)
-  assert.match(workflow, /os: \[macos-14, windows-2025\]/)
+  assert.match(workflow, /os: \[macos-15, windows-2025\]/)
   assert.match(workflow, /node desktop\/scripts\/package-native\.mjs --platform windows/)
   assert.match(workflow, /node desktop\/scripts\/attest-build\.mjs --platform windows/)
   assert.match(workflow, /npm --prefix desktop run smoke:win-packaged/)
