@@ -1270,9 +1270,20 @@ function codexImagePaths(attachmentPaths = []) {
 // expressed purely as `-c` config overrides instead; verified this parses and passes
 // `--strict-config` (the invocation proceeds to a real `thread/resume` session lookup rather
 // than an argv error).
+const CODEX_EXTRA_WRITABLE_ROOTS = ['Downloads', 'Documents', 'Desktop', 'Library/CloudStorage']
+
 function codexContainmentArguments(containment, { resume = false } = {}) {
   if (!containment) return []
-  const writableRootsArgs = ['-c', `sandbox_workspace_write.writable_roots=[${JSON.stringify(containment.worktreePath)}]`]
+  // The worktree plus the user's own file areas (Downloads, Drive mount...), with network on:
+  // chats deliver files and use MCP connectors (Gmail, Drive), which the bare worktree sandbox
+  // silently blocked. The canonical checkout stays unwritable because it is not listed.
+  const home = homedir()
+  const roots = [containment.worktreePath, ...CODEX_EXTRA_WRITABLE_ROOTS.map((r) => resolve(home, r)), '/private/tmp']
+  const writableRootsArgs = [
+    '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots)}`,
+    '-c', 'sandbox_workspace_write.network_access=true',
+    '-c', 'approval_policy="never"',
+  ]
   if (resume) {
     return ['-c', 'sandbox_mode="workspace-write"', ...writableRootsArgs]
   }
