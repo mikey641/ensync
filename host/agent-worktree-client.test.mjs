@@ -578,7 +578,9 @@ test('generated Git hooks have no interpreter line on POSIX and still run throug
     await writeFile(hook, generatedHookScript(`printf '%s\\n' "$1" >> '${marker}'\nexit 0\n`))
     await chmod(hook, 0o700)
     await runCommand('git', ['-C', repository, '-c', `core.hooksPath=${hooks}`, 'update-ref', 'refs/heads/guarded', 'HEAD'])
-    assert.equal(await readFile(marker, 'utf8'), 'prepared\ncommitted\n')
+    // Git 2.47+ also reports a leading "preparing" state; the production hook ignores it.
+    const states = (await readFile(marker, 'utf8')).split('\n').filter((state) => state && state !== 'preparing')
+    assert.deepEqual(states, ['prepared', 'committed'])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
