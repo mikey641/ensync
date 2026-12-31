@@ -1,7 +1,7 @@
 import { createElement, Fragment, useEffect, useId, useMemo, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronUp, Copy } from 'lucide-react'
-import { createBidiCursor } from '../lib/bidiText.mjs'
-import type { BidiCursor } from '../lib/bidiText.mjs'
+import { createBidiCursor, linkLabelDirection, linkOnlyLineDirection } from '../lib/bidiText.mjs'
+import type { BidiCursor, BidiDirection } from '../lib/bidiText.mjs'
 import { directiveText } from '../lib/messageDirectives.mjs'
 import { classifyLinkTarget, filePathFromText, parseMarkdown } from '../lib/markdown.mjs'
 import type { InlineNode, MarkdownBlock } from '../lib/markdown.mjs'
@@ -85,8 +85,9 @@ function canOpenNatively() {
   return typeof window.ensyncDesktop?.openPath === 'function'
 }
 
-function FileChip({ display, path, line, projectPath }: {
+function FileChip({ display, displayDirection = 'ltr', path, line, projectPath }: {
   display: string
+  displayDirection?: BidiDirection
   path: string
   line: number | null
   projectPath?: string | null
@@ -115,7 +116,7 @@ function FileChip({ display, path, line, projectPath }: {
       onClick={open}
       title={failed ? "Couldn't open" : `Open ${path}`}
     >
-      <code dir="ltr">{display}</code>
+      <code dir={displayDirection}>{display}</code>
       {failed && <span className="message-file-chip__error" role="status">Couldn't open</span>}
     </button>
   )
@@ -156,7 +157,8 @@ function renderInline(nodes: InlineNode[], projectPath: string | null | undefine
         }
         if (target.kind === 'file' && canOpenNatively()) {
           const file = filePathFromText(target.path) ?? { path: target.path, line: null }
-          return <FileChip key={key} display={inlineText(node.content) || target.path} path={file.path} line={file.line} projectPath={projectPath} />
+          const label = inlineText(node.content) || target.path
+          return <FileChip key={key} display={label} displayDirection={linkLabelDirection(label)} path={file.path} line={file.line} projectPath={projectPath} />
         }
         return <span key={key}>{renderInline(node.content, projectPath, cursor)}</span>
       }
@@ -181,6 +183,40 @@ function renderInline(nodes: InlineNode[], projectPath: string | null | undefine
   })
 }
 
+type LinkOnlyLineProps = { dir?: 'rtl'; 'data-link-only-line'?: true }
+
+function linkOnlyLineProps(prose: string, labels: string[]): LinkOnlyLineProps {
+  return linkOnlyLineDirection(prose, labels) ? { dir: 'rtl', 'data-link-only-line': true } : {}
+}
+
+/** Overrides `dir="auto"` for a block whose only words are file link labels. */
+function lineDirection(nodes: InlineNode[]): LinkOnlyLineProps {
+  const labels: string[] = []
+  const proseOf = (list: InlineNode[]): string => list.map((node) => {
+    if (node.type === 'text') return node.text
+    if (node.type === 'link') {
+      if (classifyLinkTarget(node.href).kind !== 'file') return proseOf(node.content)
+      labels.push(inlineText(node.content))
+      return ''
+    }
+    if (node.type === 'strong' || node.type === 'em' || node.type === 'del') return proseOf(node.content)
+    return ''
+  }).join('')
+  return linkOnlyLineProps(proseOf(nodes), labels)
+}
+
+/** The same override for the structured renderer's unparsed block text. */
+function textLineDirection(text: string): LinkOnlyLineProps {
+  const labels: string[] = []
+  const prose = parseInlineSegments(text).map((segment) => {
+    if (segment.type !== 'link') return segment.text
+    if (segment.kind !== 'file') return segment.label
+    labels.push(segment.label)
+    return ''
+  }).join('')
+  return linkOnlyLineProps(prose, labels)
+}
+
 /** Every block is its own bidi paragraph, so each one starts a fresh cursor. */
 function renderBlockInline(nodes: InlineNode[], projectPath: string | null | undefined): ReactNode[] {
   return renderInline(nodes, projectPath, createBidiCursor())
@@ -190,10 +226,10 @@ function renderMarkdownBlocks(blocks: MarkdownBlock[], projectPath: string | nul
   return blocks.map((block, key) => {
     switch (block.type) {
       case 'paragraph':
-        return <p key={key} dir="auto">{renderBlockInline(block.content, projectPath)}</p>
+        return <p key={key} dir="auto" {...lineDirection(block.content)}>{renderBlockInline(block.content, projectPath)}</p>
       case 'heading': {
         const Tag = HEADING_TAGS[block.level - 1] ?? 'h6'
-        return <Tag key={key} dir="auto">{renderBlockInline(block.content, projectPath)}</Tag>
+        return <Tag key={key} dir="auto" {...lineDirection(block.content)}>{renderBlockInline(block.content, projectPath)}</Tag>
       }
       case 'code':
         return <CodeBlock key={key} code={block.code} language={block.language} />
@@ -203,7 +239,7 @@ function renderMarkdownBlocks(blocks: MarkdownBlock[], projectPath: string | nul
         return <blockquote key={key} dir="auto">{renderMarkdownBlocks(block.blocks, projectPath)}</blockquote>
       case 'list': {
         const items = block.items.map((item, itemKey) => (
-          <li key={itemKey} dir="auto">
+          <li key={itemKey} dir="auto" {...lineDirection(item.content)}>
             {renderBlockInline(item.content, projectPath)}
             {item.children.length > 0 && renderMarkdownBlocks(item.children, projectPath)}
           </li>
@@ -223,7 +259,7 @@ function renderMarkdownBlocks(blocks: MarkdownBlock[], projectPath: string | nul
               <thead>
                 <tr>
                   {block.header.map((cell, column) => (
-                    <th key={column} dir="auto" style={alignStyle(column)}>{renderBlockInline(cell, projectPath)}</th>
+                    <th key={column} dir="auto" {...lineDirection(cell)} style={alignStyle(column)}>{renderBlockInline(cell, projectPath)}</th>
                   ))}
                 </tr>
               </thead>
@@ -231,7 +267,7 @@ function renderMarkdownBlocks(blocks: MarkdownBlock[], projectPath: string | nul
                 {block.rows.map((row, rowKey) => (
                   <tr key={rowKey}>
                     {row.map((cell, column) => (
-                      <td key={column} dir="auto" style={alignStyle(column)}>{renderBlockInline(cell, projectPath)}</td>
+                      <td key={column} dir="auto" {...lineDirection(cell)} style={alignStyle(column)}>{renderBlockInline(cell, projectPath)}</td>
                     ))}
                   </tr>
                 ))}
@@ -269,10 +305,10 @@ function renderInlineLink(segment: MessageInlineLink, cursor: BidiCursor, key: n
       void revealInFinder(segment.path, null)
     }
 
-    // A file link is already direction-isolated by dir="ltr", so its label
+    // A file link is already direction-isolated by its own dir, so its label
     // stays outside the surrounding line's bidi run.
     return (
-      <a key={key} className="message-link" href={segment.href} title={segment.path} onClick={openFile} dir="ltr">
+      <a key={key} className="message-link" href={segment.href} title={segment.path} onClick={openFile} dir={linkLabelDirection(segment.label)}>
         {segment.label}
       </a>
     )
@@ -348,7 +384,7 @@ function StructuredTable({ header, alignments, rows, onOpenFile }: {
         <thead>
           <tr>
             {header.map((cell, index) => (
-              <th key={index} scope="col" dir="auto" style={{ textAlign: align(index) }}>
+              <th key={index} scope="col" dir="auto" {...textLineDirection(cell)} style={{ textAlign: align(index) }}>
                 {renderInlineText(cell, onOpenFile)}
               </th>
             ))}
@@ -358,7 +394,7 @@ function StructuredTable({ header, alignments, rows, onOpenFile }: {
           {rows.map((row, rowIndex) => (
             <tr key={rowIndex}>
               {row.map((cell, index) => (
-                <td key={index} dir="auto" style={{ textAlign: align(index) }}>
+                <td key={index} dir="auto" {...textLineDirection(cell)} style={{ textAlign: align(index) }}>
                   {renderInlineText(cell, onOpenFile)}
                 </td>
               ))}
@@ -376,7 +412,7 @@ function StructuredListItem({ blocks, onOpenFile }: {
   onOpenFile?: (path: string) => void
 }) {
   if (blocks.length === 1 && blocks[0].type === 'paragraph') {
-    return <li dir="auto">{renderInlineText(blocks[0].text, onOpenFile)}</li>
+    return <li dir="auto" {...textLineDirection(blocks[0].text)}>{renderInlineText(blocks[0].text, onOpenFile)}</li>
   }
   return <li dir="auto"><StructuredBlocks blocks={blocks} onOpenFile={onOpenFile} /></li>
 }
@@ -394,7 +430,7 @@ function StructuredBlocks({ blocks, onOpenFile }: {
           case 'heading':
             return createElement(
               HEADING_TAGS[Math.min(6, Math.max(1, block.level)) - 1] ?? 'h6',
-              { key: index, className: 'message-heading', dir: 'auto' },
+              { key: index, className: 'message-heading', dir: 'auto', ...textLineDirection(block.text) },
               renderInlineText(block.text, onOpenFile),
             )
           case 'rule':
@@ -427,7 +463,7 @@ function StructuredBlocks({ blocks, onOpenFile }: {
             if (!hasInlineMarkup(block.text)) {
               return <p key={index} dir="auto">{renderDirectional(block.text, createBidiCursor())}</p>
             }
-            return <p key={index} dir="auto">{renderInlineText(block.text, onOpenFile)}</p>
+            return <p key={index} dir="auto" {...textLineDirection(block.text)}>{renderInlineText(block.text, onOpenFile)}</p>
           }
         }
       })}

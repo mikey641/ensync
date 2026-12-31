@@ -226,7 +226,7 @@ test('message component renders markdown safely with bidi and native open wiring
 
   assert.match(component, /parseMarkdown/)
   assert.doesNotMatch(component, /dangerouslySetInnerHTML/)
-  assert.match(component, /<p key=\{key\} dir="auto">/)
+  assert.match(component, /<p key=\{key\} dir="auto"[^>]*>/)
   assert.match(component, /<pre dir="ltr"><code>\{code\}<\/code><\/pre>/)
   assert.match(component, /target="_blank" rel="noreferrer"/)
   assert.match(component, /loading="lazy"/)

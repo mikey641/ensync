@@ -9,6 +9,11 @@
   overflow-wrap: anywhere;
 }
 
+/* The line's direction comes from its link labels; plaintext would ignore them. */
+.message-content [data-link-only-line] {
+  unicode-bidi: isolate;
+}
+
 .message-content--preview {
   max-height: 13.2em;
   overflow: hidden;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { characterDirection, createBidiCursor } from '../src/lib/bidiText.mjs'
+import { characterDirection, createBidiCursor, linkLabelDirection, linkOnlyLineDirection } from '../src/lib/bidiText.mjs'
 
 const split = (...values) => {
   const cursor = createBidiCursor()
@@ -98,4 +98,22 @@ test('non-string values never throw', () => {
   assert.deepEqual(runsOf(undefined), [])
   assert.deepEqual(runsOf(null), [])
   assert.deepEqual(runsOf(4000), [{ text: '4000', isolate: false }])
+})
+
+test('a file link label reads in its own direction unless it spells out a path', () => {
+  assert.equal(linkLabelDirection('דופלקס A - סבב תיקונים 31.12'), 'rtl')
+  assert.equal(linkLabelDirection('1 חדר שינה.png'), 'rtl')
+  assert.equal(linkLabelDirection('design.md'), 'ltr')
+  assert.equal(linkLabelDirection('Report דופלקס'), 'ltr')
+  assert.equal(linkLabelDirection('/נכסים/דופלקס'), 'ltr')
+  assert.equal(linkLabelDirection('31.12'), 'ltr')
+})
+
+test('a line holding only Hebrew file links turns right-to-left, and prose always wins', () => {
+  assert.equal(linkOnlyLineDirection('', ['קיר הטלוויזיה']), 'rtl')
+  assert.equal(linkOnlyLineDirection('1. ', ['31.12', 'הממ"ד']), 'rtl')
+  assert.equal(linkOnlyLineDirection('', ['design.md', 'קובץ']), null)
+  assert.equal(linkOnlyLineDirection('See ', ['קובץ']), null)
+  assert.equal(linkOnlyLineDirection('ראה ', ['design.md']), null)
+  assert.equal(linkOnlyLineDirection('', []), null)
 })

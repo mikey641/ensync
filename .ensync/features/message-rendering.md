@@ -80,3 +80,9 @@ Hebrew keeps its closing quote, its `₪4,000`, and its "5 photos" where they we
 instead of having them pulled into the Hebrew run. Both conversation renderers use it, and
 isolation is markup only: no directional control characters are ever added to stored or
 copied text.
+
+File link labels carry their own direction from their first strong letter
+(`linkLabelDirection`); labels that spell out a rooted path, and all code and path chips,
+stay LTR. `dir="auto"` skips elements with their own `dir`, so a block whose only words
+are file links takes `dir="rtl"` from its first label (`linkOnlyLineDirection`) and
+overrides `plaintext` through `data-link-only-line`. Surrounding prose always wins.

@@ -43,6 +43,38 @@ export function characterDirection(value) {
   return RTL_LETTER.test(character) ? 'rtl' : 'ltr'
 }
 
+/** The direction of the first strong letter, or null when there is none. */
+export function firstStrongDirection(value) {
+  for (const character of textOf(value)) {
+    const direction = characterDirection(character)
+    if (direction) return direction
+  }
+  return null
+}
+
+/**
+ * The direction a file link's label reads in. A name such as "דופלקס A - 31.12"
+ * follows its own first letter, while a label that spells out a rooted path
+ * stays left-to-right so its separators keep their order.
+ */
+export function linkLabelDirection(value) {
+  const label = textOf(value).trim()
+  if (/^(?:[\\/]|~[\\/]|[A-Za-z]:[\\/]|file:)/i.test(label)) return 'ltr'
+  return firstStrongDirection(label) ?? 'ltr'
+}
+
+/**
+ * `dir="auto"` skips elements that carry their own `dir`, so a line holding
+ * nothing but file links finds no letters and falls back to left-to-right.
+ * Returns 'rtl' when the first label should turn such a line around, and null
+ * whenever the surrounding prose already decides or left-to-right is right.
+ */
+export function linkOnlyLineDirection(prose, labels) {
+  if (firstStrongDirection(prose)) return null
+  const label = labels.find((candidate) => firstStrongDirection(candidate))
+  return label && linkLabelDirection(label) === 'rtl' ? 'rtl' : null
+}
+
 /**
  * Follows the base direction a browser derives for the line being rendered and
  * splits each text node into runs. Runs written in the opposite direction are
