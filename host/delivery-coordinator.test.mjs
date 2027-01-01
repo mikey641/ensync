@@ -529,6 +529,58 @@ test('a delivery waiting for its next re-check does not keep the Host busy', asy
   await coordinator.shutdown()
 })
 
+test('waiting for the provider to answer a deployment check does not keep the Host busy', async () => {
+  const journal = new MemoryJournal()
+  await journal.upsertLanding(item, 'pushed')
+  await journal.update('delivery-1', { productionCommitSha: SHA })
+  let answer
+  let repairStarted
+  let finishRepair
+  const started = new Promise((resolve) => { repairStarted = resolve })
+  const coordinator = new DeliveryCoordinator({
+    journal,
+    pollMs: 60_000,
+    adapters: [{ inspect: () => new Promise((resolve) => { answer = resolve }) }],
+    startRepair: () => {
+      repairStarted()
+      return new Promise((resolve) => { finishRepair = resolve })
+    },
+  })
+  await coordinator.start()
+  await settle()
+  assert.equal(typeof answer, 'function', 'the lookup is in flight')
+  assert.equal(coordinator.hasActiveWork(), false)
+  // Acting on the answer is work again.
+  answer({ available: true, provider: 'vercel', state: 'failed', failureMessage: 'Build failed.' })
+  await started
+  assert.equal(coordinator.hasActiveWork(), true)
+  finishRepair({ jobId: 'repair-1', provider: 'claude' })
+  await settle()
+  assert.equal(coordinator.hasActiveWork(), false)
+  await coordinator.shutdown()
+})
+
+test('a push whose deployment has not appeared for hours is re-checked less often', async () => {
+  const inspectionsFor = async (ageMs) => {
+    const journal = new MemoryJournal()
+    await journal.upsertLanding(item, 'pushed')
+    await journal.update('delivery-1', { productionCommitSha: SHA, createdAt: new Date(Date.now() - ageMs).toISOString() })
+    let inspections = 0
+    const coordinator = new DeliveryCoordinator({
+      journal,
+      pollMs: 1,
+      adapters: [{ inspect: async () => { inspections += 1; return { available: true, provider: 'vercel', state: 'missing' } } }],
+    })
+    await coordinator.start()
+    await settle()
+    await settle()
+    await coordinator.shutdown()
+    return inspections
+  }
+  assert.ok(await inspectionsFor(0) > 1)
+  assert.equal(await inspectionsFor(2 * 60 * 60_000), 1)
+})
+
 test('an undeployed push is settled by a newer production deploy that contains it, and polling stops', async () => {
   const journal = new MemoryJournal()
   const older = 'c'.repeat(40)

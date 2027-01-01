@@ -1,4 +1,5 @@
 const DEFAULT_POLL_MS = 10_000
+const MAX_POLL_MS = 5 * 60_000
 const MISSING_DEPLOYMENT_GIVE_UP_MS = 24 * 60 * 60_000
 const DEFAULT_RETRY_DELAYS = [1_000, 5_000, 30_000, 120_000, 600_000]
 const MAX_TURN_ID_CHARACTERS = 256
@@ -162,6 +163,8 @@ export class DeliveryCoordinator {
     this.retryDelays = options.retryDelays ?? DEFAULT_RETRY_DELAYS
     this.timers = new Map()
     this.running = new Set()
+    // Polls that are only waiting for the provider's answer.
+    this.inspecting = new Set()
     // Several historical delivery records can point at one replacement SHA.
     // Claim before starting the async provider job so concurrent polls share
     // one repair owner instead of launching one agent per historical record.
@@ -303,15 +306,17 @@ export class DeliveryCoordinator {
   }
 
   /**
-   * Only a poll in flight is work. A scheduled re-check is just waiting: every
-   * non-production record is persisted and start() reschedules it, so a Host
-   * restart loses nothing. Counting the timers made the Host permanently busy,
+   * Only acting on a provider's answer is work. A scheduled re-check, or one
+   * still waiting for that answer, is a read that start() repeats: every
+   * non-production record is persisted, so a Host restart loses nothing. Counting the timers made the Host permanently busy,
    * because a delivery that never reaches production (no linked Vercel project,
    * or a push a later deploy superseded) is re-checked forever, and the
-   * updater then never restarted a stale Host.
+   * updater then never restarted a stale Host. Counting the lookups did the
+   * same once a repository had over a hundred undeployed pushes: one of them
+   * was nearly always in flight.
    */
   hasActiveWork() {
-    return this.running.size > 0
+    return this.running.size > this.inspecting.size
   }
 
   async shutdown() {
@@ -423,9 +428,17 @@ export class DeliveryCoordinator {
       return
     }
     const deploymentSha = deliveryDeploymentSha(record)
-    const observed = await adapter.inspect(deploymentSha === record.productionCommitSha
-      ? record
-      : { ...record, productionCommitSha: deploymentSha })
+    const inspection = Symbol(id)
+    this.inspecting.add(inspection)
+    let observed
+    try {
+      observed = await adapter.inspect(deploymentSha === record.productionCommitSha
+        ? record
+        : { ...record, productionCommitSha: deploymentSha })
+    } finally {
+      this.inspecting.delete(inspection)
+    }
+    if (this.stopping) return
     if (!observed.available) {
       await this.journal.update(id, {
         state: 'unavailable',
@@ -457,7 +470,10 @@ export class DeliveryCoordinator {
       // it, or the next Host start, settles it.
       const ageMs = Date.now() - Date.parse(record.createdAt ?? '')
       if (observed.state === 'missing' && ageMs > MISSING_DEPLOYMENT_GIVE_UP_MS) return
-      this.#schedule(id)
+      // A deployment normally appears within minutes, so an older push is
+      // checked less and less often, down to once every five minutes.
+      const backoffMs = observed.state === 'missing' && ageMs > 0 ? Math.min(ageMs / 20, MAX_POLL_MS) : 0
+      this.#schedule(id, Math.max(this.pollMs, backoffMs))
       return
     }
     if (observed.state === 'ready') {
