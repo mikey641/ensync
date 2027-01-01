@@ -166,6 +166,25 @@ export function dirtyStatusPaths(stdout) {
   return paths
 }
 
+/**
+ * Paths whose tracked content differs from HEAD or the index. Untracked files
+ * are left out: a merge never touches them unless it adds the same path, which
+ * the local-path collision checks refuse. One stray folder (a scan report, a
+ * log) must not hold back every chat in the repository.
+ */
+export function trackedDirtyStatusPaths(stdout) {
+  const tracked = []
+  const tokens = String(stdout ?? '').split('\0')
+  for (let index = 0; index < tokens.length; index += 1) {
+    const entry = tokens[index]
+    if (entry.length < 4) continue
+    const code = entry.slice(0, 2)
+    if (code !== '??') tracked.push(entry.slice(3))
+    if (/[RC]/.test(code)) index += 1
+  }
+  return tracked
+}
+
 function dirtyCheckoutMessage(paths) {
   const listed = paths.slice(0, MAX_LISTED_DIRTY_PATHS).join(', ')
   const more = paths.length > MAX_LISTED_DIRTY_PATHS ? ` and ${paths.length - MAX_LISTED_DIRTY_PATHS} more` : ''
@@ -237,6 +256,8 @@ export class LandingIntegrator {
 
     const landedIds = new Set()
     const retryIds = new Set()
+    // Snapshots waiting on a local file, not on a failed attempt.
+    const waitingIds = new Set()
     const errors = {}
     const retry = (item, reason) => {
       retryIds.add(item.id)
@@ -269,7 +290,7 @@ export class LandingIntegrator {
       retryMany(train, 'Git could not read the canonical checkout status; automatic integration left it untouched.')
       return resultFor(train, landedIds, retryIds, errors)
     }
-    const dirtyPaths = dirtyStatusPaths(initialStatus.stdout)
+    const dirtyPaths = trackedDirtyStatusPaths(initialStatus.stdout)
     if (dirtyPaths.length > 0) return blockedOnCheckout(dirtyCheckoutMessage(dirtyPaths))
     if (!(await this.#canonicalIndexIsOrdinary(repositoryPath))) {
       return blockedOnCheckout('The canonical checkout has hidden tracked-file index flags; automatic integration left its bytes untouched.')
@@ -322,10 +343,16 @@ export class LandingIntegrator {
         if (persisted.ok) landedIds.add(item.id)
         else retry(item, persisted.reason)
       } else {
-        eligible.push(item)
+        const collision = await this.#itemLocalCollision(repositoryPath, originalHead, item.savedSha)
+        if (collision) {
+          waitingIds.add(item.id)
+          retry(item, `This chat would overwrite the local path ${collision}; automatic landing left that file untouched and will merge once it is moved or committed.`)
+        } else {
+          eligible.push(item)
+        }
       }
     }
-    if (eligible.length === 0) return resultFor(train, landedIds, retryIds, errors, originalHead)
+    if (eligible.length === 0) return resultFor(train, landedIds, retryIds, errors, originalHead, null, [...waitingIds])
 
     const identity = await this.#repositoryIdentity(repositoryPath)
     const safeGitEnvironment = await this.client.gitEnvironment(identity)
@@ -342,7 +369,7 @@ export class LandingIntegrator {
       )
       if (!preparedBase.ok) {
         retryMany(train, preparedBase.reason)
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       integration = await this.client.create({
         repositoryPath,
@@ -365,12 +392,12 @@ export class LandingIntegrator {
         || !samePath(resolve(integration.path, firstLine(createdCommon.stdout)), commonGitDirectory)
       ) {
         retryMany(train, 'The isolated landing train did not start from the exact inspected target commit.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       await this.#sweepStaleTrains(repositoryPath, integration.path).catch(() => {})
       if (!(await this.#shortBranchResolvesExactly(repositoryPath, integrationBranch))) {
         retryMany(train, 'The generated integration branch has a colliding Git ref, so automatic landing left the target untouched.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
 
       for (const item of eligible) {
@@ -437,7 +464,7 @@ export class LandingIntegrator {
         accepted.push({ item, itemBranch })
       }
 
-      if (accepted.length === 0) return resultFor(train, landedIds, retryIds, errors)
+      if (accepted.length === 0) return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
 
       const mergeMessage = await this.#publicationMessage(integration.path, originalHead, accepted)
 
@@ -448,7 +475,7 @@ export class LandingIntegrator {
       ], integration.path, { env: safeGitEnvironment })
       if (sealed.exitCode !== 0) {
         retryMany(accepted.map(({ item }) => item), firstLine(sealed.stderr) || 'Git could not seal the verified landing train.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
 
       const [structural, integrationStatus, integrationHead, integrationBranchResult] = await Promise.all([
@@ -481,7 +508,7 @@ export class LandingIntegrator {
           || (missingAcceptedSha ? `saved commit ${missingAcceptedSha} is not an ancestor` : '')
           || `unmerged paths remain: ${unmerged.join(', ')}`
         retryMany(accepted.map(({ item }) => item), `The dependency-free structural check failed: ${detail}`)
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
 
       const [postGateHead, postGateBranch, postGateStatus, postGateStructural] = await Promise.all([
@@ -512,7 +539,7 @@ export class LandingIntegrator {
           accepted.map(({ item }) => item),
           'The verified integration branch changed before publication; automatic landing discarded that integration attempt.',
         )
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
 
       const [currentHead, finalStatus, finalBranch] = await Promise.all([
@@ -524,20 +551,20 @@ export class LandingIntegrator {
         currentHead.exitCode !== 0
         || firstLine(currentHead.stdout) !== originalHead
         || finalStatus.exitCode !== 0
-        || finalStatus.stdout.split('\0').filter(Boolean).length > 0
+        || trackedDirtyStatusPaths(finalStatus.stdout).length > 0
         || finalBranch.exitCode !== 0
         || firstLine(finalBranch.stdout) !== targetRef
       ) {
         retryMany(accepted.map(({ item }) => item), 'The landing target or checked-out branch changed while the train was integrating; the saved snapshots will retry after the checkout is stable.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       if (!(await this.#canonicalIndexIsOrdinary(repositoryPath))) {
         retryMany(accepted.map(({ item }) => item), 'The canonical checkout gained hidden tracked-file index flags before publication; automatic landing left its bytes untouched.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       if (!(await this.#shortBranchResolvesExactly(repositoryPath, integrationBranch))) {
         retryMany(accepted.map(({ item }) => item), 'The verified integration branch gained a colliding ref before publication; automatic landing left the target untouched.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
 
       const collision = await this.#firstPublicationCollision(
@@ -547,7 +574,7 @@ export class LandingIntegrator {
       )
       if (collision) {
         retryMany(accepted.map(({ item }) => item), `The verified train would overwrite the local path ${collision}; automatic landing left the checkout and target unchanged.`)
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
 
       let published
@@ -568,13 +595,13 @@ export class LandingIntegrator {
           accepted.map(({ item }) => item),
           error instanceof Error ? error.message : 'agent-worktree refused publication.',
         )
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       const publishedHead = await this.#git(['rev-parse', '--verify', targetRef], repositoryPath)
       const publishedSha = firstLine(publishedHead.stdout)
       if (publishedHead.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(publishedSha)) {
         retryMany(accepted.map(({ item }) => item), 'Git could not pin the published automatic landing commit for verification.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       const [publishedStatus, publishedStructural, publishedCandidate, publishedOriginal, publishedConfig, publishedParents] = await Promise.all([
         this.#git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], repositoryPath),
@@ -593,7 +620,7 @@ export class LandingIntegrator {
       if (
         published.disposition !== 'applied'
         || publishedStatus.exitCode !== 0
-        || publishedStatus.stdout.split('\0').filter(Boolean).length > 0
+        || trackedDirtyStatusPaths(publishedStatus.stdout).length > 0
         || publishedStructural.exitCode !== 0
         || publishedCandidate.exitCode !== 0
         || publishedOriginal.exitCode !== 0
@@ -610,7 +637,7 @@ export class LandingIntegrator {
         || firstLine(finalPublishedBranch.stdout) !== targetRef
       ) {
         retryMany(accepted.map(({ item }) => item), 'The published target did not pass post-merge ancestry and structural verification; the saved snapshots will retry without replaying a provider.')
-        return resultFor(train, landedIds, retryIds, errors)
+        return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
       }
       for (const { item, itemBranch } of accepted) {
         const persisted = await this.#persistConversationCheckpoint(repositoryPath, item, safeGitEnvironment)
@@ -621,13 +648,13 @@ export class LandingIntegrator {
           retry(item, persisted.reason)
         }
       }
-      return resultFor(train, landedIds, retryIds, errors, publishedSha, firstLine(mergeMessage))
+      return resultFor(train, landedIds, retryIds, errors, publishedSha, firstLine(mergeMessage), [...waitingIds])
     } catch (error) {
       retryMany(
         train.filter((item) => !retryIds.has(item.id) && !landedIds.has(item.id)),
         error instanceof Error ? error.message : error,
       )
-      return resultFor(train, landedIds, retryIds, errors)
+      return resultFor(train, landedIds, retryIds, errors, null, null, [...waitingIds])
     } finally {
       if (integration) {
         await this.#abandonMerge(integration.path).catch(() => {})
@@ -1126,13 +1153,31 @@ export class LandingIntegrator {
     return entries.sort().join('\0')
   }
 
-  async #firstPublicationCollision(repositoryPath, originalHead, candidateHead) {
+  /**
+   * The first local file this one snapshot would overwrite. Only paths the chat
+   * itself added count: a file the target stopped tracking since the chat began
+   * is still in its snapshot, but merging would not bring it back.
+   */
+  async #itemLocalCollision(repositoryPath, originalHead, savedSha) {
+    const added = await this.#git([
+      'diff', '--name-only', '--diff-filter=A', '--no-renames', '-z',
+      `${originalHead}...${savedSha}`,
+    ], repositoryPath)
+    // The publication check below still guards the merge if this cannot run.
+    if (added.exitCode !== 0) return null
+    const own = new Set(added.stdout.split('\0').filter(Boolean))
+    if (own.size === 0) return null
+    return this.#firstPublicationCollision(repositoryPath, originalHead, savedSha, own)
+  }
+
+  async #firstPublicationCollision(repositoryPath, originalHead, candidateHead, only = null) {
     const added = await this.#git([
       'diff', '--name-only', '--diff-filter=A', '--no-renames', '-z',
       originalHead, candidateHead,
     ], repositoryPath)
     if (added.exitCode !== 0) return '[unknown path: Git could not preflight added files]'
     for (const path of added.stdout.split('\0').filter(Boolean)) {
+      if (only && !only.has(path)) continue
       let current = repositoryPath
       const parts = path.split('/')
       for (let index = 0; index < parts.length; index += 1) {

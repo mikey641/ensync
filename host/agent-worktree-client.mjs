@@ -603,7 +603,16 @@ export class AgentWorktreeClient {
       args,
       worktreePath,
       input.identity,
-      environment,
+      {
+        ...environment,
+        // `wt merge` refuses any `git status` output in the main checkout, even
+        // untracked files the merge cannot touch. Hide only those, and only
+        // here: Git itself still refuses to overwrite an untracked file, and
+        // the landing integrator checks for that before publishing.
+        GIT_CONFIG_COUNT: '3',
+        GIT_CONFIG_KEY_2: 'status.showUntrackedFiles',
+        GIT_CONFIG_VALUE_2: 'no',
+      },
       async () => {
         await this.#assertSafeConfiguration(repositoryPath)
         if (worktreePath !== repositoryPath) await this.#assertSafeConfiguration(worktreePath)

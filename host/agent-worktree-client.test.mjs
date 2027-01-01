@@ -168,7 +168,11 @@ test('client uses argument arrays, fixed tool storage, and parses JSON operation
     assert.equal(call.file, '/tools/wt')
     assert.equal(call.options.shell, false)
     assert.equal(call.options.env.AGENT_WORKTREE_DIR, '/state/agent-worktree')
-    assert.equal(call.options.env.GIT_CONFIG_COUNT, '2')
+    // Only the publish step hides untracked files from `wt`.
+    const publishing = call.args[0] === 'merge'
+    assert.equal(call.options.env.GIT_CONFIG_COUNT, publishing ? '3' : '2')
+    assert.equal(call.options.env.GIT_CONFIG_KEY_2, publishing ? 'status.showUntrackedFiles' : undefined)
+    assert.equal(call.options.env.GIT_CONFIG_VALUE_2, publishing ? 'no' : undefined)
     assert.equal(call.options.env.GIT_CONFIG_KEY_0, 'core.hooksPath')
     assert.equal(
       call.options.env.GIT_CONFIG_VALUE_0,

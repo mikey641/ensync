@@ -70,3 +70,9 @@ Direct production push sends the current commit to the chosen production branch 
 Push means a Git branch update, not a guaranteed deployment. It may trigger deployment only when the remote repository is configured to deploy from that branch.
 
 Tests must use temporary local repositories and bare remotes. They must never push a real external repository.
+
+Automatic landing waits while the canonical checkout has uncommitted edits to tracked
+files. Untracked files never hold the queue back: they stay byte-for-byte in place and out
+of the commit. Only a chat that itself adds a path where a local file already exists waits,
+spending no attempts, while the other chats land. `wt merge` has its own clean-checkout
+rule, so `AgentWorktreeClient.merge` hides untracked files from it for that one command.

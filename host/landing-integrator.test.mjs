@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import { AgentWorktreeClient, resolveAgentWorktreeExecutable } from './agent-worktree-client.mjs'
 import { runGit } from './git.mjs'
-import { dirtyStatusPaths, LandingIntegrator } from './landing-integrator.mjs'
+import { dirtyStatusPaths, LandingIntegrator, trackedDirtyStatusPaths } from './landing-integrator.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -392,6 +392,62 @@ test('a dirty canonical checkout is byte-for-byte unchanged and the train retrie
   assert.equal(await git(current.repositoryPath, ['rev-parse', 'HEAD']), beforeHead)
   assert.equal(await git(current.repositoryPath, ['status', '--porcelain=v1']), beforeStatus)
   assert.equal(await readFile(join(current.repositoryPath, 'README.md'), 'utf8'), '# unsaved user edit\n')
+})
+
+test('untracked files are not counted as unsaved changes, tracked ones always are', () => {
+  assert.deepEqual(trackedDirtyStatusPaths('?? scan/report.md\0'), [])
+  assert.deepEqual(
+    trackedDirtyStatusPaths(' M a.txt\0?? b.txt\0R  new.txt\0old.txt\0A  c.txt\0UU d.txt\0 D e.txt\0'),
+    ['a.txt', 'new.txt', 'c.txt', 'd.txt', 'e.txt'],
+  )
+})
+
+test('a stray untracked folder does not hold back landings and is left untouched', async (context) => {
+  const current = await fixture(context)
+  const source = await branchCommit(current, 'ensync/chat-beside-untracked', { 'feature.txt': 'work\n' })
+  await mkdir(join(current.repositoryPath, 'scan_runs'))
+  await writeFile(join(current.repositoryPath, 'scan_runs', 'report.md'), 'private report\n')
+
+  const result = await integrator(current.nativeClient).integrate([item(current, source, 1)])
+
+  assert.deepEqual(result.errors, {})
+  assert.deepEqual(result.landedIds, ['landing-1'])
+  assert.equal(await readFile(join(current.repositoryPath, 'feature.txt'), 'utf8'), 'work\n')
+  assert.equal(await readFile(join(current.repositoryPath, 'scan_runs', 'report.md'), 'utf8'), 'private report\n')
+  assert.equal(await git(current.repositoryPath, ['status', '--porcelain=v1']), '?? scan_runs/')
+  assert.equal(await git(current.repositoryPath, ['ls-files', 'scan_runs']), '')
+})
+
+test('a chat that would overwrite an untracked file waits alone while the others land', async (context) => {
+  const current = await fixture(context)
+  const colliding = await branchCommit(current, 'ensync/chat-overwrites-local', { 'notes.txt': 'chat version\n' })
+  const other = await branchCommit(current, 'ensync/chat-unrelated', { 'feature.txt': 'work\n' })
+  await writeFile(join(current.repositoryPath, 'notes.txt'), 'my unsaved notes\n')
+
+  const result = await integrator(current.nativeClient).integrate([item(current, colliding, 1), item(current, other, 2)])
+
+  assert.deepEqual(result.landedIds, ['landing-2'])
+  assert.deepEqual(result.retryIds, ['landing-1'])
+  assert.deepEqual(result.blockedIds, ['landing-1'])
+  assert.match(result.errors['landing-1'], /overwrite the local path notes\.txt/)
+  assert.equal(await readFile(join(current.repositoryPath, 'notes.txt'), 'utf8'), 'my unsaved notes\n')
+})
+
+test('a file the target stopped tracking does not block older chats that still contain it', async (context) => {
+  const current = await fixture(context)
+  await writeFile(join(current.repositoryPath, 'data.csv'), 'old\n')
+  await git(current.repositoryPath, ['add', 'data.csv'])
+  await git(current.repositoryPath, ['commit', '-m', 'track data'])
+  const source = await branchCommit(current, 'ensync/chat-older', { 'feature.txt': 'work\n' })
+  await git(current.repositoryPath, ['rm', '--cached', 'data.csv'])
+  await git(current.repositoryPath, ['commit', '-m', 'stop tracking data'])
+  await writeFile(join(current.repositoryPath, 'data.csv'), 'live data\n')
+
+  const result = await integrator(current.nativeClient).integrate([item(current, source, 1)])
+
+  assert.deepEqual(result.errors, {})
+  assert.deepEqual(result.landedIds, ['landing-1'])
+  assert.equal(await readFile(join(current.repositoryPath, 'data.csv'), 'utf8'), 'live data\n')
 })
 
 test('hidden tracked changes never reach native publication or lose canonical bytes', async (context) => {
